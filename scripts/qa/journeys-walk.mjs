@@ -1312,11 +1312,13 @@ async function storeData(liveBase, previewBase) {
   const pages = existsSync(seoFile) ? JSON.parse(readFileSync(seoFile, "utf8")).pages || [] : [];
   const collection = pages.find((p) => /^\/collections\/[^/?]+/.test(p) && !/FILL-IN/.test(p))?.split("?")[0] || "/collections/all";
   const handle = collection.split("/")[2];
-  // How many products the collection shows: every listed product for "all", else the storefront's own
-  // count (the Admin API's count includes products not on the online store). Unknown stays null.
-  const inColl = handle === "all" && !cat.capped ? cat.products.length
-    : await json(new URL(`/collections/${handle}/products.json?limit=250`, liveBase.origin)).then((j) => j.products.length, () => null);
   const liveIsShopify = (await servesShopify(liveBase.host)) === true;
+  // How many products the collection shows: every listed product for "all", else the storefront's own
+  // count (the Admin API's count includes products not on the online store), from live once it is on
+  // Shopify and from the preview before launch. Unknown stays null.
+  const [countBase, countHeaders] = liveIsShopify ? [liveBase.origin, {}] : [previewBase.origin, cookie ? { cookie } : {}];
+  const inColl = handle === "all" && !cat.capped ? cat.products.length
+    : await json(new URL(`/collections/${handle}/products.json?limit=250`, countBase), countHeaders).then((j) => j.products.length, () => null);
   return { ...pickProducts(cat.products), searchWord: searchWord(cat.products[0]?.title), collection, collectionTotal: inColl, liveIsShopify };
 }
 

@@ -110,3 +110,27 @@ test("a catalogue nobody could read is NOT CHECKED with both reasons, and is nev
   assert.match(cat.miss, /Admin API could not be read .*store auth.*429/);
   assert.equal(existsSync(file), false);
 });
+
+test("a refused collections.json is a refused catalogue, never an empty list of collections", async () => {
+  const file = tmpFile();
+  const fetchJson = async (url) => url.includes("/collections.json") ? { miss: "the store answered HTTP 429" } : { json: { products: [] } };
+  const cat = await readCatalogue({ store: "acme.myshopify.com", file, bases: [{ base: "https://live.example" }], run: () => null, fetchJson });
+  assert.equal(cat.ok, false);
+  assert.match(cat.miss, /collections\.json: the store answered HTTP 429/);
+  assert.equal(existsSync(file), false);
+});
+
+test("a copy from the storefront gives way to the Admin API once it answers; without a store nothing is kept", async () => {
+  const file = tmpFile();
+  const fetchJson = async (url) => url.includes("/products.json") ? { json: { products: [{ handle: "old", variants: [] }] } } : { json: { collections: [] } };
+  const sf = await readCatalogue({ store: "acme.myshopify.com", file, bases: [{ base: "https://live.example" }], run: () => null, fetchJson });
+  assert.equal(sf.from, "storefront");
+  const stillNoAuth = await readCatalogue({ store: "acme.myshopify.com", file, run: () => null, fetchJson: async () => { throw new Error("storefront read again"); } });
+  assert.equal(stillNoAuth.from, "storefront", "the kept storefront copy is used while the Admin API still cannot be read");
+  const admin = await readCatalogue({ store: "acme.myshopify.com", file, run: fakeAdmin([[node("new")]]).run });
+  assert.equal(admin.from, "admin");
+  assert.deepEqual(admin.products.map((p) => p.handle), ["new"]);
+  const noStore = tmpFile();
+  await readCatalogue({ store: undefined, file: noStore, bases: [{ base: "https://live.example" }], fetchJson });
+  assert.equal(existsSync(noStore), false);
+});

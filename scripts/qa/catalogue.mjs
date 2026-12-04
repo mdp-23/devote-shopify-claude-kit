@@ -107,7 +107,9 @@ export async function storefrontCatalogue(bases, { fetchJson = paced } = {}) {
     }
     if (failed) { miss = `${base}/products.json: ${failed}`; continue; }
     const c = await fetchJson(`${base}/collections.json?limit=250`, cookie);
-    const collections = (c.json?.collections || []).map((x) => ({ handle: x.handle, products_count: x.products_count ?? null }));
+    // A refused collections read is a refused catalogue: kept as empty, it would read as "no empty collection".
+    if (c.miss || !Array.isArray(c.json?.collections)) { miss = `${base}/collections.json: ${c.miss || "it did not answer with JSON"}`; continue; }
+    const collections = c.json.collections.map((x) => ({ handle: x.handle, products_count: x.products_count ?? null }));
     return { ok: true, from: "storefront", base, products, collections, capped };
   }
   return { ok: false, miss: miss || "no storefront address to read" };
@@ -126,13 +128,17 @@ async function paced(url, cookie) {
 
 /**
  * The catalogue: the copy in parity/catalogue.json when it is for this store and under 6 hours old,
- * otherwise the Admin API, otherwise the storefront. Only a full read is kept.
+ * otherwise the Admin API, otherwise the storefront. Only a full read for a named store is kept.
+ * A copy from the storefront gives way to the Admin API as soon as that answers (after someone runs
+ * shopify store auth), so the walks stop saying it could not be read.
  * { ok, from, products, collections, capped, miss, adminMiss }
  */
 export async function readCatalogue({ store, bases = [], fresh = false, file = CATALOGUE_FILE, now = Date.now(), run, fetchJson } = {}) {
-  if (!fresh && existsSync(file) && now - statSync(file).mtimeMs < CATALOGUE_HOURS * 3600e3) {
-    try { const kept = JSON.parse(readFileSync(file, "utf8")); if (kept.store === store && kept.ok) return kept; } catch {}
+  let kept = null;
+  if (store && !fresh && existsSync(file) && now - statSync(file).mtimeMs < CATALOGUE_HOURS * 3600e3) {
+    try { const k = JSON.parse(readFileSync(file, "utf8")); if (k.store === store && k.ok) kept = k; } catch {}
   }
+  if (kept?.from === "admin") return kept;
   let adminMiss = "no store given";
   let got = null;
   if (store) {
@@ -140,11 +146,12 @@ export async function readCatalogue({ store, bases = [], fresh = false, file = C
     const admin = adminCatalogue(run);
     if (admin.ok) got = admin; else adminMiss = admin.miss;
   }
+  if (!got && kept) return { ...kept, adminMiss };
   if (!got) {
     const sf = await storefrontCatalogue(bases, fetchJson ? { fetchJson } : {});
     got = sf.ok ? { ...sf, adminMiss } : { ok: false, miss: `the Admin API could not be read (${adminMiss}), and the storefront refused too (${sf.miss})`, adminMiss };
   }
-  if (got.ok) {
+  if (got.ok && store) {
     try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ ...got, store, at: new Date(now).toISOString() })); } catch {}
   }
   return got;
