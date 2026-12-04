@@ -25,12 +25,19 @@ export const THROTTLE_MINUTES = 30;
 export const THROTTLED_MESSAGE = "Shopify is limiting requests from this computer; wait 30 minutes and run again";
 export const CATALOGUE_THROTTLED_MESSAGE = "Shopify is limiting this computer's product data reads (products.json); pages still load. Wait 30 minutes and run again";
 
-/** Whether a request reads product data (products.json, collections.json, /products/<handle>.js) rather than a page. */
+/**
+ * Whether a request reads product data rather than a page: products.json, collections.json,
+ * /collections/<handle>/products.json, /products/<handle>.js, /recommendations/products.json,
+ * with or without a market's language prefix (/en-au/products.json).
+ */
 export function isCatalogue(url) {
   let path = "";
   try { path = new URL(String(url), "https://x.invalid").pathname; } catch { return false; }
-  return /^\/(products|collections)(\/[^/]+)*\.(json|js)$/i.test(path);
+  return /^(\/[a-z]{2}(-[a-z]{2})?)?(\/recommendations)?\/(products|collections)(\/[^/]+)*\.(json|js)$/i.test(path);
 }
+
+/** The limit file a 429 on this address writes, and the files pace() reads. */
+export const limitFile = (url) => (isCatalogue(url) ? CATALOGUE_THROTTLE_FILE : THROTTLE_FILE);
 const GAP = () => Number(process.env.WALK_PACE_MS ?? 1500);
 const next = new Map();
 
@@ -48,7 +55,7 @@ export function throttled({ file = THROTTLE_FILE, now = Date.now() } = {}) {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return { url: "" }; }
 }
 
-export function noteThrottle(url, why, { file = isCatalogue(url) ? CATALOGUE_THROTTLE_FILE : THROTTLE_FILE } = {}) {
+export function noteThrottle(url, why, { file = limitFile(url) } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), url: String(url), why }) + "\n");
 }
@@ -61,9 +68,9 @@ export class Throttled extends Error {
  * Wait for this host's turn. Throws Throttled if the store is limiting this computer: any request
  * while pages are limited, and a product data read while product data reads are limited.
  */
-export async function pace(url) {
-  if (throttled()) throw new Throttled();
-  if (isCatalogue(url) && throttled({ file: CATALOGUE_THROTTLE_FILE })) throw new Throttled(true);
+export async function pace(url, { pageFile = THROTTLE_FILE, catalogueFile = CATALOGUE_THROTTLE_FILE } = {}) {
+  if (throttled({ file: pageFile })) throw new Throttled();
+  if (isCatalogue(url) && throttled({ file: catalogueFile })) throw new Throttled(true);
   let host = "";
   try { host = new URL(url).host; } catch { return; }
   const wait = slot(host, Date.now(), GAP());

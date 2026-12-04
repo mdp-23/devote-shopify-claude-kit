@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { onPasswordPage } from "./preview-session.mjs";
 import { execCli, flag, isMain, slashes } from "../platform.mjs";
 import { executeData, themeList } from "../shopify-json.mjs";
-import { pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
+import { CATALOGUE_THROTTLED_MESSAGE, pacedFetch, THROTTLED_MESSAGE } from "./pace.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const THEME_DIRS = ["layout", "sections", "snippets", "blocks", "templates", "config", "locales", "assets"];
@@ -386,7 +386,7 @@ async function get(url, cookie = "") {
   cookie = [UNLOCK, cookie].filter(Boolean).join("; ");
   // pacedFetch throws on a 429 (and on every request for 30 minutes after one), so there is no retry here.
   const r = await pacedFetch(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (Devote carryover walk)", ...(cookie ? { cookie } : {}) } })
-    .catch((e) => { lastMiss = e.throttled ? THROTTLED_MESSAGE : `the request failed (${e.cause?.code || e.message})`; return null; });
+    .catch((e) => { lastMiss = e.throttled ? (e.catalogue ? CATALOGUE_THROTTLED_MESSAGE : THROTTLED_MESSAGE) : `the request failed (${e.cause?.code || e.message})`; return null; });
   if (!r) return null;
   if (!r.ok) { lastMiss = `the store answered HTTP ${r.status}`; return null; }
   // Landed on the storefront password page: not the page that was asked for, so not checked.

@@ -505,7 +505,8 @@ function makeCtx({ page, base, target, viewport, data, selectors }) {
     async step(name, fn) {
       let r;
       try { r = await fn(); } catch (e) {
-        if (e.notChecked) throw e;
+        // the store limiting this computer is not a fault in the build: not checked, never a fail
+        if (e.notChecked || e.throttled) throw Object.assign(e, { notChecked: true });
         r = { status: "fail", detail: e.status ? e.message : `stopped: ${e.message.split("\n")[0]}` };
       }
       const rec = { name, status: r.status, detail: r.detail || "" };
