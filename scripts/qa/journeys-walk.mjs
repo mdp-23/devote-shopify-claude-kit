@@ -71,7 +71,7 @@ import {
 import { pageList } from "./page-list.mjs";
 import { withPreview } from "./seo-walk.mjs";
 import { isMain } from "../platform.mjs";
-import { THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch } from "./pace.mjs";
+import { BOT_CHECK, CATALOGUE_THROTTLED_MESSAGE, noteThrottle, pace, pacedGoto, pacedFetch } from "./pace.mjs";
 
 const PRODUCT_JS = new Map();
 
@@ -875,9 +875,9 @@ async function productJourney(ctx) {
       if (got.status === 200) PRODUCT_JS.set(key, got);
     }
     try { js = JSON.parse(got.text); } catch {
-      if (got.status === 429 || /just a moment/i.test(got.text.slice(0, 2000))) {
+      if (got.status === 429 || BOT_CHECK.test(got.text.slice(0, 2000))) {
         noteThrottle(`/products/${p.handle}.js`, got.status === 429 ? "429" : "bot check");
-        throw Object.assign(new Error(THROTTLED_MESSAGE), { notChecked: true });
+        throw Object.assign(new Error(CATALOGUE_THROTTLED_MESSAGE), { notChecked: true });
       }
       throw Object.assign(new Error(`/products/${p.handle}.js returned ${got.status}, not product data`), { notChecked: true });
     }
@@ -1288,13 +1288,9 @@ export async function runCustomers({ puppeteer, chrome, cfg, liveBase, previewBa
 
 // ------------------------------------------------------------------------------------ the walk
 
+// pacedFetch throws on a 429 and notes the limit, so there is nothing to retry here.
 async function json(url, headers = {}) {
-  let r;
-  for (let t = 0; t < 3; t++) {
-    r = await pacedFetch(url, { headers: { "user-agent": UA, ...headers } });
-    if (r.status !== 429) break;
-    await sleep(Math.min(60, Number(r.headers.get("retry-after")) || 20) * 1000);
-  }
+  const r = await pacedFetch(url, { headers: { "user-agent": UA, ...headers } });
   if (!r.ok) throw new Error(`${url} returned ${r.status}`);
   return r.json();
 }
