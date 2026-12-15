@@ -53,7 +53,7 @@ const page = (bad, path) => `<!doctype html><html lang="en"><meta charset="utf-8
 ${path === "/" ? `<div class="row"><button class="next" aria-label="Next">&gt;</button><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><button class="film" aria-label="Play the film" type="button">${PIC}</button>` : ""}
 ${path.startsWith("/collections/") ? `<section class="designs"><details><summary>Sort: Price, low to high</summary><ul>${["price-ascending", "price-descending", "title-ascending", "title-descending", "created-ascending", "created-descending"].map((v) => `<li><a href="?sort_by=${v}">${v}</a></li>`).join("")}</ul></details><div class="grid">Fins</div></section><button class="pick" type="button">Sort: Price, low to high</button>` : ""}
 ${path === "/cart" ? member + PAY : ""}</main>
-<aside><p>Cart</p>${member}${PAY}</aside>
+<aside><p>Cart</p>${member}<button type="button">Check out</button>${PAY}</aside>
 <div class="foot"><select name="country"><option>Australia</option></select><a href="/pages/a"><span>About us</span></a></div>
 <dialog><form action="/search"><input name="q" type="search"><div class="out"></div></form></dialog></body></html>`;
 const member = '<div class="member"><input type="text" placeholder="Membership number"><button type="button">Apply</button></div>';

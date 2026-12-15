@@ -884,6 +884,7 @@ Each of these reached a client review once. They are here so they reach nobody e
   375x553. Every walk takes its phone size from `scripts/qa/screens.mjs`; the widths walk checks
   eleven real phones and four iPads at their page height. On one build a homepage slide looked
   fine at 390x900 and lost its button on the account manager's iPhone, and every walk had passed.
+  Test by hand at these sizes too, never by dragging a desktop window narrow.
 - **A page at rest hides half its faults.** On one rebuild a QA tester logged 14 findings after every
   walk had passed. Nearly all needed a click, an in-between width or an older Safari, and some were
   on live too, so comparing with live could not see them. `npm run use` does what the tester did, on
@@ -915,7 +916,10 @@ Each of these reached a client review once. They are here so they reach nobody e
 - **The login page may be Shopify's.** With new customer accounts `/account/login` lands on
   shopify.com, and a walk that measured it failed a deploy on a frame the theme cannot change.
   `npm run pages` lists the login page only when the theme draws it.
-  Test by hand at these sizes too, never by dragging a desktop window narrow.
+- **Account, chat and Shop Pay vanish on an older Mac.** Shopify's own components build a style sheet
+  in script, which Safari 16.3 and older cannot do. When `npm run use` fails only for "Safari 16.3
+  and older", copy `scripts/qa/old-safari-stylesheets.liquid` to `snippets/` and render it in
+  `layout/theme.liquid` above `content_for_header`. Newer browsers leave it on its first line.
 - **A banner's words and buttons are live text, never drawn into the picture.** On the same build
   the phone slide was one JPG with the offer, three gift tiles and the Shop button drawn in. Each
   phone crops the picture differently, the slide's fade and dots sit over its bottom, and the

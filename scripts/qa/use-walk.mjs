@@ -140,6 +140,19 @@ export function cartCandidates(products = [], limit = 4) {
 /** A script error worth reporting. A request cut short by leaving the page is not one. */
 export const realError = (text) => !/access control checks|load failed|failed to fetch|networkerror|cancel|abort/i.test(text);
 
+/** Where an error came from, "file.js:12": the same fault is worded differently by each browser. */
+export function errorPlace(stack = "") {
+  const m = String(stack).match(/([^/\s()@?:]*)(?:\?[^:\s)]*)?:(\d+):\d+/);
+  return m ? `${m[1] || "page"}:${m[2]}` : "";
+}
+
+/** Errors Safari's engine has at a place where Chrome has none. None without a Chrome run to compare with. */
+export function safariOnly(webkit, chrome) {
+  if (!webkit || !chrome) return [];
+  const places = new Set([...chrome.values()].map((e) => e.place));
+  return [...webkit.values()].filter((e) => !e.place || !places.has(e.place));
+}
+
 /** Splits findings into those that fail and those design/use.json accepts, each with its reason. */
 export function applyAllow(findings, allow = []) {
   for (const a of allow) if (!CHECKS.includes(a.check) || !String(a.why || "").trim()) throw new Error(`design/use.json: every "allow" entry needs a "check" (${CHECKS.join(", ")}) and a "why"`);
@@ -215,7 +228,7 @@ const inPage = {
     if (!link) return { menu: false };
     const t = [...link.querySelectorAll("*")].find((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) || link;
     const c = getComputedStyle(t), logo = [...h.querySelectorAll("img")].find(seen);
-    return { menu: true, font: c.fontFamily.split(",")[0].replace(/"/g, ""), weight: c.fontWeight, colour: c.color, logo: logo ? (logo.currentSrc || logo.src).split("/").pop().split("?")[0] : "none" };
+    return { menu: true, font: c.fontFamily.split(",")[0].replace(/"/g, ""), weight: c.fontWeight, colour: c.color, logo: logo ? (logo.currentSrc || logo.src).split("/").pop().split("?")[0].replace(/_(\d+x\d*|x\d+)(@\dx)?(?=\.)/, "") : "none" };
   },
   menuItems() { // the top-level things a pointer can rest on, and the links showing before any opens
     const { seen, box, header, name, all } = window.__use, h = header();
@@ -291,7 +304,9 @@ const inPage = {
     return [...out].map(([selector, text]) => ({ selector, text }));
   },
   arrows(scope) { // the enabled "next" buttons, with what each would move
-    const { seen, name } = window.__use, root = (scope && [...document.querySelectorAll(scope)].find(seen)) || document;
+    const { seen, name } = window.__use, root = scope ? [...document.querySelectorAll(scope)].find(seen) : document;
+    window.__arrows = [];
+    if (!root) return [];
     const next = [...root.querySelectorAll("button")].filter((b) => seen(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" && /\bnext\b|next$|-next|next-|arrow-?right/i.test(`${b.getAttribute("aria-label") || ""} ${b.className} ${b.name}`));
     window.__arrows = next.slice(0, 6);
     return window.__arrows.map((b) => { const h = b.closest("section, [class*='section'], slideshow-component")?.querySelector("h2, h3, h4"); return `${name(b)}${h ? ` (${h.textContent.trim().slice(0, 40)})` : ""}`; });
@@ -310,9 +325,10 @@ const inPage = {
     return { x, y, hit: within, by: within ? "" : `${top?.localName || "nothing"}${top?.classList?.[0] ? `.${top.classList[0]}` : ""}` };
   },
   areaState() { return [...window.__area.querySelectorAll("*")].slice(0, 400).map((e) => Math.round(e.getBoundingClientRect().x)).join() + window.__area.querySelectorAll("[aria-current], .is-active, .active").length + window.__area.textContent.length; },
-  emptyCards() {
-    const { seen, box, textBox, all } = window.__use, out = [];
-    for (const e of all("a, li, article, [class*='card']")) {
+  emptyCards(scope) { // null when the search has no panel showing results
+    const { seen, box, textBox, all } = window.__use, out = [], root = [...document.querySelectorAll(scope)].find((e) => seen(e) && all("a", e).some(seen));
+    if (!root) return null;
+    for (const e of all("a, li, article, [class*='card']", root)) {
       if (!seen(e) || e.querySelector("img, svg, picture, video, a a")) continue;
       const c = getComputedStyle(e), b = box(e), t = textBox(e);
       const framed = (parseFloat(c.borderTopWidth) > 0 && parseFloat(c.borderLeftWidth) > 0 && !/, 0\)$|transparent/.test(c.borderTopColor)) || (!/, 0\)$|transparent/.test(c.backgroundColor));
@@ -344,6 +360,7 @@ const inPage = {
       return t && t[2] > 2 && b[2] > 24 && (t[0] < b[0] - 1 || t[0] + t[2] > b[0] + b[2] + 1);
     }).map((e) => words(e).slice(0, 40)))];
   },
+  checkoutShows() { const { seen, all, words, box } = window.__use; return all('button, a, input[type="submit"]').some((e) => seen(e) && /check ?out/i.test(`${words(e)} ${e.value || ""} ${e.name || ""}`) && box(e)[0] < innerWidth && box(e)[0] + box(e)[2] > 0); },
   pageWidth() { return (document.querySelector("main") || document.body).getBoundingClientRect().width; },
   pauseAll() { for (const v of document.querySelectorAll("video")) v.pause(); const s = document.createElement("style"); s.textContent = "#PBarNextFrameWrapper,#preview-bar-iframe{display:none!important}"; document.head.append(s); },
   poster() { // the first thing that looks like a film waiting for a click
@@ -376,6 +393,7 @@ const inPage = {
 
 // ------------------------------------------------------------------------------ the walk
 
+const TRACKERS = /google-analytics|googletagmanager|doubleclick|googleadservices|facebook|tiktok|pinterest|clarity\.ms|hotjar|klaviyo|bat\.bing|monorail|\/api\/collect/;
 const wait = (p, ms) => p.waitForTimeout(ms);
 
 async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
@@ -388,18 +406,21 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ctx.addInitScript(helpers);
     if (old) await ctx.addInitScript(oldSafari);
+    // test clicks must not reach the store's analytics or ad accounts
+    await ctx.route((u) => TRACKERS.test(u.hostname + u.pathname), (route) => route.abort());
     const raw = cookieHeader();
     if (raw) await ctx.addCookies(raw.split(/;\s*/).filter((c) => c.includes("=")).map((c) => ({ name: c.slice(0, c.indexOf("=")), value: c.slice(c.indexOf("=") + 1), url: base.origin })));
     const p = await ctx.newPage();
     let page = "/";
-    p.on("pageerror", (e) => { const at = `${e.stack || ""}`; if (realError(e.message) && (/\/cdn\/shop\/t\/|\/assets\//.test(at) || at.includes(base.host))) errors.set(`${e.name}: ${e.message}`.slice(0, 140), page); });
+    p.on("pageerror", (e) => { const at = `${e.stack || ""}`; if (realError(e.message) && (/\/cdn\/shop\/t\/|\/assets\//.test(at) || at.includes(base.host))) { const text = `${e.name}: ${e.message}`.slice(0, 140), place = errorPlace(at); errors.set(`${place} ${text}`, { text, place, page }); } });
     const add = (check, text, shot) => find.push({ check, text, page, engine: label, shot });
     const png = async () => PNG.sync.read(await p.screenshot({ scale: "css" }));
-    const picture = async (what) => { const f = join(OUT, `${what}-${id}.png`); await p.screenshot({ path: f }).catch(() => {}); return f.slice(ROOT.length + 1); };
+    const picture = async (what) => { const f = join(OUT, `${what}-${page.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "home"}-${id}.png`); await p.screenshot({ path: f }).catch(() => {}); return f.slice(ROOT.length + 1); };
     const run = (name, arg) => p.evaluate(inPage[name], arg);
-    const open = async (path) => {
+    const open = async (path, width = 1440) => {
       page = path;
       try {
+        await p.setViewportSize({ width, height: 900 });
         const res = await pacedGoto(p, withPreview(path, base), { waitUntil: "load", timeout: 90000 });
         const other = landedElsewhere(path, p.url());
         if (other) throw new Error(other);
@@ -413,9 +434,13 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
     const step = async (what, fn) => { try { return await fn(); } catch (e) { miss.push({ path: page, engine: label, reason: `${what}: ${String(e.message).split("\n")[0]}` }); console.log(`NOT CHECKED ${page} in ${label}, ${what}: ${String(e.message).split("\n")[0]}`); return null; } };
     const blank = async (what, boxes, check) => {
       if (!boxes.length) return;
-      const img = await png();
+      const img = await png(), drawn = (walkEngine.drawn ??= new Map());
       for (const b of boxes) {
-        if (b.box[2] < 4 || b.box[3] < 4) { add(check, `${what} "${b.name}" takes no room`); continue; }
+        const key = `${what} ${b.name}`, size = b.box[2] >= 4 && b.box[3] >= 4;
+        if (id === "chrome") drawn.set(key, size);
+        // a wallet this computer cannot use takes no room in Chrome either
+        if (!size && check === "payment" && !drawn.get(key)) continue;
+        if (!size) { add(check, `${what} "${b.name}" takes no room`); continue; }
         if (b.box[1] < 0 || b.box[1] + b.box[3] > img.height) continue;
         if (inkShare(img, b.box) < 0.004) add(check, `${what} "${b.name}" is blank (${Math.round(b.box[2])}x${Math.round(b.box[3])})`, await picture(`${check}-blank`));
       }
@@ -432,9 +457,10 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
         await p.mouse.click(x, y);
         await wait(p, 900);
         const now = new URL(p.url()).pathname;
-        if (now !== from) { add("arrows", `the arrow "${list[i]}" leaves the page for ${now}: give it type="button"`); return; }
+        if (now !== from) { add("arrows", `the arrow "${list[i]}" leaves the page for ${now}: give it type="button"`); return false; }
         if ((await run("areaState")) === was) add("arrows", `the arrow "${list[i]}" moves nothing`);
       }
+      return true;
     };
 
     // the homepage: header, menus, search
@@ -472,7 +498,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
         await p.setViewportSize({ width: 1440, height: 900 });
         const scope = "dialog[open], predictive-search-component, predictive-search, [id*='predictive-search']";
         const search = async () => { // opens the header search and puts the cursor in it
-          const opener = p.locator('header button[aria-label*="search" i], header [class*="search"] button, header a[href*="/search"], header summary[aria-label*="search" i]').locator("visible=true").first();
+          const opener = p.locator('header button[aria-label*="search" i], header [class*="search"] button, header a[href*="/search"], header summary[aria-label*="search" i], header details:has(input[type="search"], input[name="q"]) > summary').locator("visible=true").first();
           if (!(await opener.count())) return false;
           await opener.click({ timeout: 5000 });
           await wait(p, 900);
@@ -483,7 +509,8 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
           if (!(await search())) { note(`${label}: no search button found in the header, so search was not used`); return false; }
           await p.keyboard.type("a", { delay: 60 });
           await wait(p, 4000);
-          const empty = await run("emptyCards");
+          const empty = await run("emptyCards", scope);
+          if (!empty) { note(`${label}: typing in the search showed no results panel, so its results were not checked`); return false; }
           if (empty.length) add("search", `${empty.length} search results are empty boxes with a line of text ("${empty.slice(0, 2).join('", "')}")`, await picture("search"));
           await arrows(scope);
           return true;
@@ -517,8 +544,10 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
       if (!(await open("/"))) return;
       const list = await p.evaluate(() => fetch("/products.json?limit=100").then((x) => (x.ok ? x.json() : null)).catch(() => null));
       const count = () => p.evaluate(() => fetch("/cart.js").then((x) => x.json()).then((c) => c.item_count).catch(() => 0));
+      const candidates = cartCandidates(list?.products);
+      if (!candidates.length) { note(`${label}: /products.json gave nothing to buy, so the cart drawer, its payment buttons and the cart page were not checked`); return; }
       let kept = false;
-      for (const id of cartCandidates(list?.products)) {
+      for (const id of candidates) {
         await p.evaluate(async (v) => {
           await fetch("/cart/clear.js", { method: "POST" });
           await fetch("/cart/add.js", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ items: [{ id: v, quantity: 1 }] }) });
@@ -529,22 +558,23 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
       if (!kept) throw new Error("no product would stay in the cart");
       try {
         for (const width of old ? [1200] : DRAWER_WIDTHS) {
-          await p.setViewportSize({ width, height: 900 });
           await p.evaluate(() => sessionStorage.clear()); // a drawer remembered as open is open again on the next page
-          if (!(await open("/"))) return;
+          if (!(await open("/", width))) return;
           const was = await run("pageWidth");
           const opener = p.locator('header [data-testid*="cart"], header button[aria-label*="cart" i], header a[href$="/cart"], header [class*="cart"] button').locator("visible=true").first();
+          if (!(await opener.count())) { note(`${label}: no cart button found in the header at ${width}px, so the cart drawer was not checked there`); continue; }
           await opener.click({ timeout: 5000 });
           await wait(p, 4500);
           if (new URL(p.url()).pathname.endsWith("/cart")) { note(`${label}: the cart icon opens the cart page, so there is no drawer to check`); break; }
           if (!(await count())) throw new Error("the cart emptied itself, so its drawer was not checked");
+          if (!(await run("checkoutShows"))) { note(`${label}: the cart button opened nothing with a checkout button at ${width}px, so the cart drawer was not checked there`); continue; }
           const now = await run("pageWidth");
-          if (Math.abs(now - was) > 2) add("drawer", `opening the cart squeezes the page from ${Math.round(was)}px to ${Math.round(now)}px wide in a ${width}px window`, await picture(`drawer-${width}`));
+          if (Math.abs(now - was) > 20) /* a scrollbar going is not a squeeze */ add("drawer", `opening the cart squeezes the page from ${Math.round(was)}px to ${Math.round(now)}px wide in a ${width}px window`, await picture(`drawer-${width}`));
           const pay = await run("payButtons"); await wait(p, 500);
+          if (!pay.length) note(`${label}: no express checkout buttons in the cart drawer`);
           await blank("the cart drawer's express button", pay.length ? await run("payButtons") : [], "payment");
           for (const r of await run("rows")) { const bad = rowProblem(r.a, r.b); if (bad) add("rows", `"${r.button}" beside "${r.field}" in the cart drawer: ${bad}`, await picture("rows-drawer")); }
         }
-        await p.setViewportSize({ width: 1440, height: 900 });
         if (await open("/cart")) {
           await wait(p, 4000);
           if (!(await count())) throw new Error("the cart emptied itself, so the cart page was not checked");
@@ -565,7 +595,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
       await step("dropdowns", async () => { for (const s of await run("selects")) add("selects", `the "${s}" dropdown is styled but keeps the browser's own control: set appearance: none and draw its arrow`); });
       await step("hover underlines", async () => { for (const u of await run("underlines")) add("underline", `"${u.text}" is a flex or grid link, so Safari 17 and older draw no underline on hover: put it on the text inside too (${u.selector})`); });
       await step("field rows", async () => { for (const r of await run("rows")) { const bad = rowProblem(r.a, r.b); if (bad) add("rows", `"${r.button}" beside "${r.field}": ${bad}`); } });
-      await step("arrows", () => arrows(null));
+      if ((await step("arrows", () => arrows(null))) !== true && !(await open(path))) continue;
       if (id === "webkit") await step("video", async () => {
         const film = await run("poster");
         if (!film) return;
@@ -629,7 +659,8 @@ async function main() {
     try { errors[id] = await walkEngine(id, { base: new URL(RAW), pages, find, miss, note, PNG }); }
     catch (e) { miss.push({ path: "every page", engine: ENGINES[id], reason: e.message.split("\n")[0] }); console.log(`NOT CHECKED in ${ENGINES[id]}: ${e.message.split("\n")[0]}`); }
   }
-  for (const [e, page] of errors.webkit || []) if (!errors.chrome?.has(e)) find.push({ check: "errors", text: `a script stops in Safari with "${e}"`, page, engine: ENGINES.webkit });
+  for (const e of safariOnly(errors.webkit, errors.chrome)) find.push({ check: "errors", text: `a script stops in Safari with "${e.text}"${/\.m?js:/.test(e.place) ? ` (${e.place})` : ""}`, page: e.page, engine: ENGINES.webkit });
+  if (errors.webkit?.size && !errors.chrome) note("script errors in Safari were not compared: Chrome did not run");
   const { fails, accepted } = applyAllow(find, allow);
   const lines = merged(fails);
   const md = ["# Using the Site", "", `Preview: ${RAW}`, `Run: ${new Date().toISOString()}`, ""];

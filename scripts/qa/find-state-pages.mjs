@@ -16,6 +16,7 @@ import { deployTarget } from "../approval.mjs";
 import { isMain } from "../platform.mjs";
 import { catalogueNote, readCatalogue } from "./catalogue.mjs";
 import { loginKind } from "./customers.mjs";
+import { cookieHeader } from "./preview-session.mjs";
 
 /**
  * opts go to readCatalogue (store, run, fetchJson, file), so a test can stand in for the store; login
@@ -27,7 +28,7 @@ export async function findStatePages(domain, opts = {}) {
   const base = `https://${domain.replace(/^https?:\/\//, "").replace(/\/$/, "")}`;
   const store = opts.store ?? process.env.SHOPIFY_STORE ?? deployTarget().store;
   const cat = await readCatalogue({ store, bases: [{ base }], ...opts });
-  const hosted = (await (opts.login || loginKind)(`${base}/account/login`)).kind === "new";
+  const hosted = (await (opts.login || loginKind)(`${base}/account/login`, { headers: cookieHeader() ? { cookie: cookieHeader() } : {} })).kind === "new";
   const pages = pickStatePages(cat.products || [], cat.collections || []).filter((p) => !(hosted && p.path === "/account/login"));
   return { pages, hosted, problems: cat.ok ? [] : [cat.miss], note: catalogueNote(cat, store) };
 }

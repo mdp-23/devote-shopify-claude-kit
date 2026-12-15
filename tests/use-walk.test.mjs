@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyAllow, cartCandidates, enginesToRun, headerChanges, inkShare, looseText, merged, realError, rowProblem, templatePages,
+  applyAllow, cartCandidates, enginesToRun, errorPlace, headerChanges, inkShare, looseText, merged, realError, rowProblem, safariOnly, templatePages,
 } from "../scripts/qa/use-walk.mjs";
 
 const image = (width, height, paint) => {
@@ -78,4 +78,13 @@ test("an unknown browser stops the walk instead of checking nothing", () => {
   assert.deepEqual(enginesToRun(""), ["chrome", "webkit", "safari-16"]);
   assert.deepEqual(enginesToRun("webkit"), ["webkit"]);
   assert.throws(() => enginesToRun("firefox"), /unknown browser/);
+});
+
+test("one fault both browsers hit, each in its own words, is not a Safari fault", () => {
+  const err = (text, stack) => [stack, { text, place: errorPlace(stack), page: "/" }];
+  const chrome = new Map([err("TypeError: Cannot read properties of null", "TypeError: x\n    at go (https://s.example/cdn/shop/t/1/assets/a.js?v=12:40:7)")]);
+  const webkit = new Map([err("TypeError: null is not an object", "go@https://s.example/cdn/shop/t/1/assets/a.js?v=12:40:9"), err("TypeError: Illegal constructor", "go@https://s.example/cdn/shop/t/1/assets/b.js:3:1")]);
+  assert.equal(errorPlace([...chrome.keys()][0]), "a.js:40");
+  assert.deepEqual(safariOnly(webkit, chrome).map((e) => e.text), ["TypeError: Illegal constructor"]);
+  assert.deepEqual(safariOnly(webkit, undefined), []);
 });
