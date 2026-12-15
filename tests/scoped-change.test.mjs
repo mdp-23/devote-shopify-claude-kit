@@ -79,10 +79,10 @@ test("a section used by one template is checked on that template's pages only, w
   assert.deepEqual(p.pages.seo, ["/products/tee"]);
   assert.deepEqual(p.pages.one, ["/products/tee"]);
   assert.deepEqual(p.walks, { journeys: true, forms: false, speed: false }, "a product page change runs journeys whatever the lines say");
-  assert.deepEqual(labels(scopedWalks(p, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "using the site", "visual", "live comparison", "journeys"]);
+  assert.deepEqual(labels(scopedWalks(p, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison", "journeys", "using the site"]);
   const about = plan([edit("sections/rich-text.liquid", ["<p></p>"])]);
   assert.deepEqual(about.walks, { journeys: false, forms: false, speed: false });
-  assert.deepEqual(labels(scopedWalks(about, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "using the site", "visual", "live comparison"]);
+  assert.deepEqual(labels(scopedWalks(about, URLS)), ["SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison", "using the site"]);
 });
 
 test("a snippet rendered by sections on two templates is checked on both", () => {
@@ -396,7 +396,7 @@ test("journeys, forms and speed run only when the change can affect them", () =>
   assert.deepEqual(css.templates, ["product"]);
   assert.equal(css.walks.speed, true, "CSS loaded by the section is a speed change");
   const all = labels(scopedWalks(form, URLS));
-  assert.deepEqual(all, ["forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "using the site", "visual", "live comparison", "journeys"]);
+  assert.deepEqual(all, ["forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", "live comparison", "journeys", "using the site"]);
 });
 
 test("each walk gets its own page filter with the right pages", () => {

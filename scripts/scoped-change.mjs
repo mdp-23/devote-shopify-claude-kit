@@ -364,13 +364,14 @@ export function scopedWalks(plan, { previewUrl, liveUrl, prelaunch = false, runs
     ["accessibility", "scripts/qa/a11y-walk.mjs", { PREVIEW_URL, A11Y_PAGES: list(all) }],
     ["widths", "scripts/qa/widths-walk.mjs", { PREVIEW_URL, WIDTH_PAGES: list(one) }],
     ["Safari, Firefox and phones", "scripts/qa/browsers-walk.mjs", { PREVIEW_URL, BROWSERS_PAGES: list(one) }],
-    ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL, USE_PAGES: list(one) }],
     ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL, VISUAL_PAGES: list(all) }],
     ...(prelaunch ? [] : [
       ["live comparison", "scripts/qa/live-compare-walk.mjs", { PREVIEW_URL, LIVE_URL, LIVE_PAGES: list(all) }],
       ...(plan.walks.journeys ? [["journeys", "scripts/qa/journeys-walk.mjs", { PREVIEW_URL, LIVE_URL }]] : []),
     ]),
     ...(plan.walks.speed ? [["speed", "scripts/qa/speed-walk.mjs", { PREVIEW_URL, LIVE_URL, RUNS: runs, SPEED_PAGES: list(one) }]] : []),
+    // last, for the reason in deploy.mjs
+    ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL, USE_PAGES: list(one) }],
   ];
 }
 

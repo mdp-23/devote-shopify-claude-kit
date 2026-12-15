@@ -227,7 +227,7 @@ test("walks that find the store login-only are NOT CHECKED, never passed, record
   try {
     const r = deploy(LOGIN_ONLY);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /NOT CHECKED: SEO, accessibility, widths, Safari, Firefox and phones, using the site, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /NOT CHECKED: SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, speed and using the site, because the store is login-only/);
     assert.match(r.stdout, /QA, code review, security review, carry-over, forms and journeys all passed\./);
     assert.doesNotMatch(r.stdout, /(SEO|accessibility|speed)[^\n]*all passed/);
     assert.doesNotMatch(r.stdout, /Not ready to hand over/);
@@ -264,7 +264,7 @@ test("forms and carry-over that find the store login-only are NOT CHECKED with t
   try {
     const r = deploy({ ...LOGIN_ONLY, FAIL_CARRYOVER_WALK: "3", FAIL_FORMS_WALK: "3" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /NOT CHECKED: carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, using the site, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /NOT CHECKED: carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, speed and using the site, because the store is login-only/);
     assert.match(r.stdout, /QA, code review, security review and journeys all passed\./);
     assert.doesNotMatch(r.stdout, /Not ready to hand over/);
     for (const w of ["carry-over", "forms"]) assert.ok(pass().notRun.includes(`${w} (the store is login-only)`), JSON.stringify(pass().notRun));
