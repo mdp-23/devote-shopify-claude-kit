@@ -916,6 +916,21 @@ Each of these reached a client review once. They are here so they reach nobody e
 - **The login page may be Shopify's.** With new customer accounts `/account/login` lands on
   shopify.com, and a walk that measured it failed a deploy on a frame the theme cannot change.
   `npm run pages` lists the login page only when the theme draws it.
+- **Give the walks the store's own testing signature, or Shopify turns them away.** Shopify's bot
+  protection answers an automated browser with 429 and "Just a moment...", however slowly it goes: on
+  one rebuild it stopped three full deploys in an afternoon. Never try to get past that check (no
+  disguised browser, no borrowed cookie). Shopify's own answer is in the admin: Online Store >
+  Preferences > Crawler access > Create signature, for the store's real domain, 90 days. A person does
+  it, because it is an access key. Put the two values in `.crawler-signature` in the repo root
+  (gitignored; never commit, paste in a chat or put in a report):
+
+  ```
+  Signature-Input: <as copied>
+  Signature: <as copied>
+  ```
+
+  Every walk except speed then sends it, to the domain in package.json's deploy script only. It cannot be
+  renewed: when it runs out the walks say so, and a person makes a new one.
 - **Account, chat and Shop Pay vanish on an older Mac.** Shopify's own components build a style sheet
   in script, which Safari 16.3 and older cannot do. When `npm run use` fails only for "Safari 16.3
   and older", copy `scripts/qa/old-safari-stylesheets.liquid` to `snippets/` and render it in

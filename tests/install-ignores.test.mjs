@@ -42,7 +42,7 @@ test("ignore lines are added one by one, never skipped because one of them is al
 
     const lines = (f) => readFileSync(join(repo, f), "utf8").split(/\r?\n/).filter(Boolean);
     const git = lines(".gitignore"), shop = lines(".shopifyignore");
-    for (const l of ["node_modules/", "/parity/", ".deploy.lock/", "/design/visual-baseline/", ".theme-incoming/", ".release-approval.json", ".qa-pass.json", ".storefront-password"]) {
+    for (const l of ["node_modules/", "/parity/", ".deploy.lock/", "/design/visual-baseline/", ".theme-incoming/", ".release-approval.json", ".qa-pass.json", ".storefront-password", ".crawler-signature"]) {
       assert.equal(git.filter((x) => x === l).length, 1, `.gitignore should list ${l} once:\n${git.join("\n")}`);
     }
     for (const l of ["config/settings_data.json", "templates/*.json", "sections/*.json", "locales/*.json", ".theme-incoming/", "node_modules/", "parity/", "design/", "scripts/"]) {

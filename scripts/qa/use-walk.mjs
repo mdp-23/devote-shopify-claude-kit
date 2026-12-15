@@ -518,7 +518,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
         // a slow connection: every script asked for once the page is up arrives late, and the arrow is clicked the moment it shows
         if (opened) await step("search on a slow connection", async () => {
           if (!(await open("/"))) return;
-          const script = /\.js(\?|$)/, late = async (route) => { await new Promise((ok) => setTimeout(ok, 1500)); await route.continue().catch(() => {}); };
+          const script = /\.js(\?|$)/, late = async (route) => { await new Promise((ok) => setTimeout(ok, 1500)); await route.fallback().catch(() => {}); };
           await p.route(script, late);
           try {
             if (!(await search())) return;
