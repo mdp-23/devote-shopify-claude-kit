@@ -45,6 +45,7 @@ test("every fault is found on the broken shop", { skip }, async (t) => {
     ["search arrow clicked early", /FAIL arrows: the search arrow "Next", clicked as soon as it shows on a slow connection, leaves for \/search/],
     ["search arrow submits", /FAIL arrows: the arrow "Next" leaves the page for \/search/],
     ["covered arrow", /FAIL arrows: the arrow "Next" is covered/],
+    ["dead arrow", /FAIL arrows: the arrow "Next review" moves nothing\n.*on \/ in Chrome; \/ in Safari's engine/],
     ["drawer", /FAIL drawer: opening the cart squeezes the page from 1000px to 580px/],
     ["payment in the drawer", /FAIL payment: the cart drawer's express button "shop pay" is blank/],
     ["payment on the cart page", /FAIL payment: the cart page's express button "shop pay" is blank/],

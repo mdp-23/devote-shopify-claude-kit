@@ -35,7 +35,9 @@ customElements.define('shopify-accelerated-checkout-cart',class extends HTMLElem
 ${bad ? "if(/Apple/.test(navigator.vendor)) setTimeout(()=>window.notInSafari(),50);" : ""}
 const move=(b)=>b.closest('.row').querySelector('.track').scrollBy({left:190,behavior:'instant'});
 addEventListener('DOMContentLoaded',()=>{
-  document.querySelectorAll('main .row .next').forEach(b=>b.onclick=()=>move(b));
+  document.querySelectorAll('main .row:not(.slow) .next').forEach(b=>b.onclick=()=>move(b));
+  // a row that wakes up a moment after it comes into view: never, on the broken shop
+  const slow=document.querySelector('.slow .next'); if(slow&&!bad) new IntersectionObserver((e)=>{if(e[0].isIntersecting)setTimeout(()=>slow.onclick=()=>move(slow),700)}).observe(slow);
   const d=document.querySelector('dialog'), q=d.querySelector('input'), out=d.querySelector('.out');
   let ready=false; const load=()=>import('/assets/row.js').then(()=>{ready=true;out.querySelectorAll('.next').forEach(b=>{b.hidden=false;b.onclick=()=>move(b)})});
   document.querySelector('.search').onclick=()=>{d.showModal();q.focus()};
@@ -50,7 +52,7 @@ const page = (bad, path) => `<!doctype html><html lang="en"><meta charset="utf-8
 <body><header><nav style="flex:1"><ul><li><a href="/collections/all">Fins</a></li><li><a href="/pages/more">More</a><ul><li><a href="/pages/a">Floats</a></li><li><a href="/pages/b">Safety</a></li><li><a href="/pages/c">Artists</a></li></ul></li></ul></nav>
 <button class="icon search" aria-label="Search">${SVG}</button><shopify-account></shopify-account><button class="icon cart" aria-label="Open cart">${SVG}</button></header>
 <main><div class="hero"></div>
-${path === "/" ? `<div class="row"><button class="next" aria-label="Next">&gt;</button><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><button class="film" aria-label="Play the film" type="button">${PIC}</button>` : ""}
+${path === "/" ? `<div class="row"><button class="next" aria-label="Next">&gt;</button><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><div style="height:900px"></div><div class="row slow"><div class="head"><h2>Reviews</h2><a href="/pages/a">All reviews</a> <a href="/pages/b">Write one</a><button class="next" style="z-index:3" aria-label="Next review">&gt;</button></div><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><button class="film" aria-label="Play the film" type="button">${PIC}</button>` : ""}
 ${path.startsWith("/collections/") ? `<section class="designs"><details><summary>Sort: Price, low to high</summary><ul>${["price-ascending", "price-descending", "title-ascending", "title-descending", "created-ascending", "created-descending"].map((v) => `<li><a href="?sort_by=${v}">${v}</a></li>`).join("")}</ul></details><div class="grid">Fins</div></section><button class="pick" type="button">Sort: Price, low to high</button>` : ""}
 ${path === "/cart" ? member + PAY : ""}</main>
 <aside><p>Cart</p>${member}<button type="button">Check out</button>${PAY}</aside>

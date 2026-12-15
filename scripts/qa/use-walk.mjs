@@ -320,7 +320,9 @@ const inPage = {
     let within = false;
     for (let e = top; e; e = window.__use.up(e)) if (e === b) within = true;
     let area = b.parentElement;
-    while (area.parentElement && area !== document.body && area.querySelectorAll("img, li, article, a").length < 2) area = area.parentElement;
+    // up to the first box that holds what the arrow moves: pictures, or a row wider than its frame. A heading with links beside the arrow is not it.
+    const moves = (a) => a.querySelectorAll("img").length > 1 || [...a.querySelectorAll("*")].some((e) => e.clientWidth > 200 && e.scrollWidth > e.clientWidth + 20 && getComputedStyle(e).overflowX !== "visible");
+    while (area.parentElement && area !== document.body && !moves(area)) area = area.parentElement;
     window.__area = area;
     return { x, y, hit: within, by: within ? "" : `${top?.localName || "nothing"}${top?.classList?.[0] ? `.${top.classList[0]}` : ""}` };
   },
@@ -401,7 +403,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
   const { chromium, webkit } = pw.chromium ? pw : pw.default;
   const browser = id === "chrome" ? await chromium.launch({ channel: "chrome" }) : await webkit.launch();
   const label = ENGINES[id], old = id === "safari-16";
-  const errors = new Map();
+  const errors = new Map(), unanswered = new Set(); // pages where the store turned a request away: a script that stops there is not the theme's fault
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ctx.addInitScript(helpers);
@@ -413,6 +415,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
     const p = await ctx.newPage();
     let page = "/";
     p.on("pageerror", (e) => { const at = `${e.stack || ""}`; if (realError(e.message) && (/\/cdn\/shop\/t\/|\/assets\//.test(at) || at.includes(base.host))) { const text = `${e.name}: ${e.message}`.slice(0, 140), place = errorPlace(at); errors.set(`${place} ${text}`, { text, place, page }); } });
+    p.on("response", (res) => { const st = res.status(); if ((st === 429 || st >= 500) && res.url().startsWith(base.origin)) unanswered.add(page); });
     const add = (check, text, shot) => find.push({ check, text, page, engine: label, shot });
     const png = async () => PNG.sync.read(await p.screenshot({ scale: "css" }));
     const picture = async (what) => { const f = join(OUT, `${what}-${page.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "home"}-${id}.png`); await p.screenshot({ path: f }).catch(() => {}); return f.slice(ROOT.length + 1); };
@@ -448,17 +451,22 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
     const arrows = async (scope) => {
       const list = await run("arrows", scope);
       for (let i = 0; i < list.length; i++) {
-        const a = await run("arrowAt", i);
-        await wait(p, 250);
-        if (!a.hit) { add("arrows", `the arrow "${list[i]}" is covered by ${a.by}, so a click never reaches it`); continue; }
-        const was = await run("areaState");
-        const { x, y } = await run("arrowAt", i);
-        const from = new URL(p.url()).pathname;
-        await p.mouse.click(x, y);
-        await wait(p, 900);
-        const now = new URL(p.url()).pathname;
-        if (now !== from) { add("arrows", `the arrow "${list[i]}" leaves the page for ${now}: give it type="button"`); return false; }
-        if ((await run("areaState")) === was) add("arrows", `the arrow "${list[i]}" moves nothing`);
+        // twice before it fails: a page still settling (sections sizing themselves as they come into view) moves the arrow from under the click
+        let fault = "";
+        for (const pause of [250, 1500]) {
+          await run("arrowAt", i);
+          await wait(p, pause);
+          const { x, y, hit, by } = await run("arrowAt", i);
+          if (!hit) { fault = `the arrow "${list[i]}" is covered by ${by}, so a click never reaches it`; continue; }
+          const was = await run("areaState"), from = new URL(p.url()).pathname;
+          await p.mouse.click(x, y);
+          await wait(p, 900);
+          const now = new URL(p.url()).pathname;
+          if (now !== from) { add("arrows", `the arrow "${list[i]}" leaves the page for ${now}: give it type="button"`); return false; }
+          fault = (await run("areaState")) === was ? `the arrow "${list[i]}" moves nothing` : "";
+          if (!fault) break;
+        }
+        if (fault) add("arrows", fault);
       }
       return true;
     };
@@ -631,6 +639,7 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
       console.log(find.length > had ? `FAIL ${path} in ${label}: ${find.length - had} finding(s)` : `ok   ${path} in ${label}`);
     }
   } finally { await browser.close().catch(() => {}); }
+  for (const [k, e] of errors) if (unanswered.has(e.page)) { errors.delete(k); note(`${label}: "${e.text}" on ${e.page} was not counted: the store turned a request away on that page. Run it again`); }
   return errors;
 }
 
