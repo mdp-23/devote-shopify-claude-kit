@@ -284,7 +284,10 @@ export function layoutBoxes() {
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       if (!n.textContent.trim()) continue;
       const range = document.createRange(); range.selectNodeContents(n);
-      for (const q of range.getClientRects()) { if (q.width < 1) continue; l = Math.min(l, q.left); t = Math.min(t, q.top); rr = Math.max(rr, q.right); b = Math.max(b, q.bottom); }
+      // up and down, the letters' own height: a heading with a tight line height has a text box taller
+      // than its line, by a different amount in each browser, and looks the same in both
+      const fs = parseFloat(getComputedStyle(n.parentElement).fontSize) || 0;
+      for (const q of range.getClientRects()) { if (q.width < 1) continue; const inset = Math.max(0, (q.height - fs) / 2); l = Math.min(l, q.left); t = Math.min(t, q.top + inset); rr = Math.max(rr, q.right); b = Math.max(b, q.bottom - inset); }
     }
     if (l === Infinity) return false;
     return l < r.left - 2 || rr > r.right + 2 || t < r.top - 2 || b > r.bottom + 2;
@@ -310,6 +313,13 @@ export function layoutBoxes() {
 }
 
 // ------------------------------------------------------------------------------ the browsers
+
+// Runs in the page, before its own scripts. A real iPhone and iPad report five touch points; the
+// WebKit here reports none, even with touch on, so a theme that asks (Horizon's isTouchDevice)
+// showed the desktop menu on an iPad screen where a real iPad shows the drawer.
+export function asTouchScreen() {
+  if (!navigator.maxTouchPoints) Object.defineProperty(Navigator.prototype, "maxTouchPoints", { get: () => 5, configurable: true });
+}
 
 // Runs fn in the page with plain JSON arguments. Puppeteer (Chrome and Firefox) and Playwright
 // (WebKit) take a function differently, so it goes over as source text, which both run the same.
@@ -374,6 +384,7 @@ export const DRIVERS = {
         const ctx = await browser.newContext(device ? { ...device } : { viewport: { width: s.width, height: s.height }, deviceScaleFactor: s.dpr, isMobile: s.mobile, hasTouch: s.touch });
         const cookies = cookiesFor(url).map(({ domain, ...c }) => ({ ...c, url: new URL(url).origin }));
         if (cookies.length) await ctx.addCookies(cookies);
+        if (device ? device.hasTouch : s.touch) await ctx.addInitScript(asTouchScreen);
         const page = await ctx.newPage();
         const res = await pacedGoto(page, url, { waitUntil: "load", timeout: 90000 }).catch((e) => ({ error: e.message }));
         return {

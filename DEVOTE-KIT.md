@@ -699,6 +699,10 @@ page. `npm run pages` finds those from the live store (two public requests) and 
 `design/state-pages.json`, each entry with why it is there. Deploy runs it when the file is missing
 or a month old. Commit it, and swap in a better example by hand when you know one.
 
+Pick the search page's words so its results fit on one page (under about 20). A store whose results
+load more as you scroll draws a different length of page each time, and the browsers walk then
+reports boxes that moved when nothing did.
+
 The visual, widths, accessibility and live comparison walks open every page in both files. The
 404 page is meant to return 404; every other page under 400. The speed walk measures the homepage,
 the first collection and the first product, mobile and desktop, each against the same page on live.
