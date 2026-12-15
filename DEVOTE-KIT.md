@@ -72,8 +72,8 @@ deploy when someone else is on the same theme.
 
 `npm run deploy` refuses to push until the code review and security review are stamped (below)
 and `npm run qa` passes. After pushing to the preview theme it runs `npm run carryover`, `npm run forms`, `npm run seo`,
-`npm run a11y`, `npm run widths`, `npm run visual` and `npm run speed` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
-deploy that exits 0 has passed all ten. The domain comes from `--domain` in package.json's
+`npm run a11y`, `npm run widths`, `npm run browsers`, `npm run use`, `npm run visual`, `npm run live`, `npm run journeys` and `npm run speed` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
+deploy that exits 0 has passed every one. The domain comes from `--domain` in package.json's
 deploy script. `--skip-walks` skips the walks while iterating and says so; the deploy before
 a handover is always a full one. With no `--domain`, deploy stops before pushing, so nothing
 goes up without those checks. `npm run qa` fails (`scripts/qa/deploy-target.mjs`) and every
@@ -160,8 +160,8 @@ out the pages itself (`scripts/scoped-change.mjs`):
    so a wrong entry, or one left stale after the page was reassigned in the admin, takes the full
    run. So does a catalogue that cannot say: no `shopify store auth` (pages need `read_content`), a
    handle it does not have, or a blog, article or metaobject page, whose templates it does not read.
-3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
-   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`.
+3. **Which walks.** Accessibility, visual and live comparison on those pages, widths, the
+   browsers and using the site on one page per template, and SEO on those that are in `design/seo-pages.json`.
    Journeys whenever a page is a product, collection, cart or search page, or the change touches a
    product form, variant, cart, search or menu. Forms when a form changed: the forms walk then reads
    the homepage and every page in the live sitemap, not only the scoped pages, and deploy says so.
@@ -402,6 +402,7 @@ npm run seo                           # on-page SEO on the preview, one page per
 npm run a11y                          # WCAG 2.2 AA (axe-core) on the preview, phone and desktop, before every handover
 npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll, picture-only banners and cut-off buttons at 32 screen sizes (real phone and iPad heights), 320px to 2560px
 npm run browsers                      # Safari's engine (desktop, iPhone, iPad), Firefox (1440px, 390px) and an Android phone, each against Chrome
+npm run use                           # opens and uses the site like a QA tester, in Chrome and Safari: menus, search, carousels, cart drawer, express buttons, videos, sorting
 npm run visual                        # every page at four widths against the last approved screenshots
 npm run live                          # the preview against the live site: text, sections and type styles at 390px and 1440px
 npm run journeys                      # menus, phone drawer, search, filters, variants, cart and checkout clicked through, live vs preview
@@ -883,6 +884,37 @@ Each of these reached a client review once. They are here so they reach nobody e
   375x553. Every walk takes its phone size from `scripts/qa/screens.mjs`; the widths walk checks
   eleven real phones and four iPads at their page height. On one build a homepage slide looked
   fine at 390x900 and lost its button on the account manager's iPhone, and every walk had passed.
+- **A page at rest hides half its faults.** On one rebuild a QA tester logged 14 findings after every
+  walk had passed. Nearly all needed a click, an in-between width or an older Safari, and some were
+  on live too, so comparing with live could not see them. `npm run use` does what the tester did, on
+  the preview itself, in Chrome, in Safari's engine, and in Safari's engine with the stylesheet
+  feature Safari 16.3 and older lack taken away:
+
+  ```bash
+  PREVIEW_URL='https://<domain>/?preview_theme_id=<id>' npm run use
+  ```
+
+  It fails a header whose font or colour changes between 760px and 1440px, a menu that opens as loose
+  text over the page, a header icon or express checkout button that is blank, search results that are
+  empty boxes, arrows that are covered, move nothing or, clicked the moment they show on a slow
+  connection, submit the search form, a cart drawer that squeezes the page, a field and button out of
+  line, a dropdown left with the browser's own control, a hover underline older Safaris never draw, a
+  video that needs two clicks in Safari, a sort that reloads or jumps the page or whose
+  list is cut off on a phone, and a sort button whose
+  longer label is cut off on a phone. Pictures and the full list go to `parity/use/`.
+
+  It opens the pages in `design/seo-pages.json` plus one page for every alternate template in
+  `templates/`: the sort that jumped was on a collection template no page list named. It puts one
+  product in its own cart and empties it again, and never submits a form or opens checkout. A check
+  that is right to differ on a brand goes in `design/use.json` with its reason:
+  `{ "allow": [{ "check": "sort", "page": "/collections/x", "why": "..." }] }`. `USE_PAGES` and
+  `USE_ENGINES` (`chrome`, `webkit`, `safari-16`) narrow a run. Real Safari, a video's sound and the
+  checkout page itself are outside it, so a person still opens those once before a launch. After any
+  change to the walk run `tests/use-walk-browsers.test.mjs` (its first lines say how): a local shop
+  with every one of these faults must fail on each, and the same shop fixed must pass.
+- **The login page may be Shopify's.** With new customer accounts `/account/login` lands on
+  shopify.com, and a walk that measured it failed a deploy on a frame the theme cannot change.
+  `npm run pages` lists the login page only when the theme draws it.
   Test by hand at these sizes too, never by dragging a desktop window narrow.
 - **A banner's words and buttons are live text, never drawn into the picture.** On the same build
   the phone slide was one JPG with the offer, three gift tiles and the Shop button drawn in. Each

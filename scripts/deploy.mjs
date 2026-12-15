@@ -4,7 +4,7 @@
 // while code kept being pushed; one more push of templates/index.json would have wiped it.
 // People edit a live Shopify theme in the editor, and a repo push does not know.
 //
-//   npm run deploy                   # QA, push code, then carry-over, forms, SEO, accessibility, widths, browsers, visual,
+//   npm run deploy                   # QA, push code, then carry-over, forms, SEO, accessibility, widths, browsers, use, visual,
 //                                    # live comparison, journeys and speed on the preview
 //   npm run deploy -- --skip-walks   # while iterating: no SEO or speed, and it says so (not for handover)
 //   npm run deploy -- --recheck-all  # every page walk on every page: ignores design/check-ledger.json, which
@@ -415,7 +415,7 @@ saveCodeBase({ ...remoteCode, ...localCode });
 // push; the theme is an unpublished preview (or a development store's live theme), so no customer has seen it. A FAIL here
 // means the preview is not ready to hand over, and the exit code says so.
 if (SKIP_WALKS) {
-  console.log("\nCarry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, journeys and speed NOT CHECKED (--skip-walks). Run a full npm run deploy before any handover.");
+  console.log("\nCarry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, using the site, visual, live comparison, journeys and speed NOT CHECKED (--skip-walks). Run a full npm run deploy before any handover.");
   process.exit(0);
 }
 if (!DOMAIN) {
@@ -475,6 +475,7 @@ for (const [label, script, env] of SMALL ? [
   ["accessibility", "scripts/qa/a11y-walk.mjs", { PREVIEW_URL }],
   ["widths", "scripts/qa/widths-walk.mjs", { PREVIEW_URL }],
   ["Safari, Firefox and phones", "scripts/qa/browsers-walk.mjs", { PREVIEW_URL }],
+  ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL }],
   ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL }],
   // Live is the reference for these two. Before launch the live address still serves the old site,
   // which is not a Shopify theme to compare with, so they are left out and the QA pass says so.
@@ -542,7 +543,7 @@ if (SCOPE) {
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
-const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
+const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "using the site", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
 console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. ${and(["QA", "code review", "security review", ...passedWalks(FULL_WALKS)])} ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
 for (const l of ledger?.summary() || []) console.log(l);
 if (allNotRun.length) console.log(`NOT CHECKED: ${allNotRun.join(", ")}${PRELAUNCH ? " (live comparison and journeys: the live address still serves the old site)" : ""}. Say so in the handover.`);

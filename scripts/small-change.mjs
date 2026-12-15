@@ -59,5 +59,5 @@ export function lineChanges(themeCopy, repoCopy) {
 
 /** The walks a fast-lane deploy does not run, for the QA pass and the approver. */
 export function smallNotRun(pages) {
-  return ["carry-over", "forms", "SEO", "widths", "Safari, Firefox and phones", "live comparison", "journeys", "speed", `visual and accessibility on every page except ${pages.join(", ")}`];
+  return ["carry-over", "forms", "SEO", "widths", "Safari, Firefox and phones", "using the site", "live comparison", "journeys", "speed", `visual and accessibility on every page except ${pages.join(", ")}`];
 }

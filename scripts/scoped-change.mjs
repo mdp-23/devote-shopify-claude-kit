@@ -364,6 +364,7 @@ export function scopedWalks(plan, { previewUrl, liveUrl, prelaunch = false, runs
     ["accessibility", "scripts/qa/a11y-walk.mjs", { PREVIEW_URL, A11Y_PAGES: list(all) }],
     ["widths", "scripts/qa/widths-walk.mjs", { PREVIEW_URL, WIDTH_PAGES: list(one) }],
     ["Safari, Firefox and phones", "scripts/qa/browsers-walk.mjs", { PREVIEW_URL, BROWSERS_PAGES: list(one) }],
+    ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL, USE_PAGES: list(one) }],
     ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL, VISUAL_PAGES: list(all) }],
     ...(prelaunch ? [] : [
       ["live comparison", "scripts/qa/live-compare-walk.mjs", { PREVIEW_URL, LIVE_URL, LIVE_PAGES: list(all) }],
@@ -378,10 +379,10 @@ export function scopedNotRun(plan, { prelaunch = false, statesMissing = false } 
   const { all, seo, one } = plan.pages;
   const except = (a) => `on every page except ${a.join(", ")}`;
   const out = ["carry-over (the scoped lane is for changes to a running theme, not a rebuild)"];
-  if (!all.length) out.push("SEO, accessibility, widths, Safari, Firefox and phones, visual and live comparison (no page shows the change)");
+  if (!all.length) out.push("SEO, accessibility, widths, Safari, Firefox and phones, using the site, visual and live comparison (no page shows the change)");
   else {
     out.push(prelaunch ? `accessibility and visual ${except(all)}` : `accessibility, visual and live comparison ${except(all)}`);
-    out.push(`widths and Safari, Firefox and phones ${except(one)}`);
+    out.push(`widths, Safari, Firefox and phones and using the site ${except(one)}`);
     out.push(seo.length ? `SEO ${except(seo)}` : "SEO (none of these pages is in design/seo-pages.json)");
     if (prelaunch) out.push("live comparison (the live address still serves the old site)");
   }
