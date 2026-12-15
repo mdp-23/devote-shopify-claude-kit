@@ -933,8 +933,9 @@ Each of these reached a client review once. They are here so they reach nobody e
   renewed: when it runs out the walks say so, and a person makes a new one.
 - **Account, chat and Shop Pay vanish on an older Mac.** Shopify's own components build a style sheet
   in script, which Safari 16.3 and older cannot do. When `npm run use` fails only for "Safari 16.3
-  and older", copy `scripts/qa/old-safari-stylesheets.liquid` to `snippets/` and render it in
-  `layout/theme.liquid` above `content_for_header`. Newer browsers leave it on its first line.
+  and older", copy `scripts/qa/old-safari-stylesheets.liquid.txt` to
+  `snippets/old-safari-stylesheets.liquid` and render it in `layout/theme.liquid` above
+  `content_for_header`. Newer browsers leave it on its first line.
 - **A banner's words and buttons are live text, never drawn into the picture.** On the same build
   the phone slide was one JPG with the offer, three gift tiles and the Shop button drawn in. Each
   phone crops the picture differently, the slide's fade and dots sit over its bottom, and the
