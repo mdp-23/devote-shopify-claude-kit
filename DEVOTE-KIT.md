@@ -72,7 +72,7 @@ deploy when someone else is on the same theme.
 
 `npm run deploy` refuses to push until the code review and security review are stamped (below)
 and `npm run qa` passes. After pushing to the preview theme it runs `npm run carryover`, `npm run forms`, `npm run seo`,
-`npm run a11y`, `npm run widths`, `npm run browsers`, `npm run visual`, `npm run live`, `npm run journeys`, `npm run speed` and `npm run use` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
+`npm run a11y`, `npm run widths`, `npm run browsers`, `npm run visual`, `npm run live`, `npm run speed`, `npm run journeys` and `npm run use` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
 deploy that exits 0 has passed every one. The domain comes from `--domain` in package.json's
 deploy script. `--skip-walks` skips the walks while iterating and says so; the deploy before
 a handover is always a full one. With no `--domain`, deploy stops before pushing, so nothing

@@ -476,15 +476,15 @@ for (const [label, script, env] of SMALL ? [
   ["widths", "scripts/qa/widths-walk.mjs", { PREVIEW_URL }],
   ["Safari, Firefox and phones", "scripts/qa/browsers-walk.mjs", { PREVIEW_URL }],
   ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL }],
-  // Live is the reference for these two. Before launch the live address still serves the old site,
-  // which is not a Shopify theme to compare with, so they are left out and the QA pass says so.
+  // Live is the reference for this one and the journeys. Before launch the live address still serves the
+  // old site, which is not a Shopify theme to compare with, so they are left out and the QA pass says so.
   ...(PRELAUNCH ? [] : [
     ["live comparison", "scripts/qa/live-compare-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }],
-    ["journeys", "scripts/qa/journeys-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }],
   ]),
   ["speed", "scripts/qa/speed-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl, RUNS: process.env.RUNS || "3" }],
-  // Last: it clicks and types like a shopper, which Shopify's bot check stops on a store with no
-  // crawler access signature, and once that happens no check after it runs.
+  // Last: these two click and type like a shopper, which Shopify's bot check stops on a store with no
+  // crawler access signature, and once that happens no check after them runs.
+  ...(PRELAUNCH ? [] : [["journeys", "scripts/qa/journeys-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }]]),
   ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL }],
 ]) {
   // A store limiting this computer: stop here rather than hammer it with the walks left
