@@ -6,7 +6,7 @@
 // theme, so it reports the wrong site with full confidence.
 //
 // Needs network, Chrome and npx, so it is a walk, run by hand, not part of `npm run qa`.
-//   PREVIEW_URL=... LIVE_URL=... npm run speed        # RUNS=3 by default
+//   PREVIEW_URL=... LIVE_URL=... npm run speed        # RUNS=5 by default
 //
 // Pages: the homepage, the first collection and the first product in design/seo-pages.json, or
 // SPEED_PAGES (comma-separated paths). Until 1.8.0 only the homepage was measured, and a QA tester
@@ -15,6 +15,16 @@
 // Prints the median of RUNS for each page and form factor. Exits 1 when the preview is slower
 // than live on score or LCP, so a worse result is the report, not a footnote. A run that
 // produces no result fails loudly; it is never counted as a pass.
+//
+// Both sides are opened the same way. A preview address costs a redirect (about 0.8 s), and Shopify's
+// early hints (HTTP 103) name the LIVE theme's files on every page, previews too, so a preview also
+// downloaded files it never uses and got no head start on its own. So the preview is opened on the
+// clean address with Shopify's own preview cookies, and early hints are off for both. What is left is
+// chance: on one store (Dec 2026) a copy of live's own code, five runs each, still came out 7 points and
+// 0.75 s behind live on one page, and within 3 points and 0.4 s on the rest. So the two take turns,
+// "slower" means by more than SCORE_MARGIN or LCP_MARGIN, and a page that looks slower is measured
+// ROUNDS times as often before it fails (the copy then passed everywhere). The cost: a preview up to 3
+// points or 0.3 s slower passes.
 //
 // KB counts only the files both sides load, matched by path with the theme id ignored. Chrome
 // fetches the files a page preloads in its Link header as early hints, and in some Lighthouse runs
@@ -28,7 +38,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { landedElsewhere } from "./preview-session.mjs";
+import { landedElsewhere, previewCookie } from "./preview-session.mjs";
 import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { speedPages } from "./page-list.mjs";
 import { execCli, isMain } from "../platform.mjs";
@@ -53,6 +63,13 @@ export function fileSizes(report) {
   }
   for (const f of files.values()) f.reported = f.bytes > 0 || !f.body;
   return files;
+}
+
+/** The theme folder (/t/<n>/assets/) most of a run's files came from, or "" when none did. */
+export function themeFolder(report) {
+  const n = new Map();
+  for (const q of report.audits["network-requests"].details.items) { const t = q.url.match(/\/t\/(\d+)\/assets\//)?.[1]; if (t) n.set(t, (n.get(t) || 0) + 1); }
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
 }
 
 /** Each file's median over the runs that reported its size; null when no run did. */
@@ -94,6 +111,21 @@ export function kbNote(c) {
   return lines;
 }
 
+// What two sides running the same code can differ by: see the note at the top.
+export const SCORE_MARGIN = 3, LCP_MARGIN = 0.3;
+/** True when the preview is slower than live by more than the same code can be from itself. */
+export const slower = (live, prev) => prev.score < live.score - SCORE_MARGIN || prev.lcp > live.lcp + LCP_MARGIN;
+/**
+ * Whether to run each side once more. A page that looks slower after its first runs is measured ROUNDS
+ * times as often and judged once, on all of them: stopping at the first good figure would let a real
+ * slowdown through on a lucky run.
+ */
+export const oneMore = (done, runs, looksSlower) => done < runs || (done < runs * ROUNDS && (done > runs || looksSlower()));
+const ROUNDS = 3;
+// Chrome keeps only the last --disable-features it is given, so this repeats the list chrome-launcher
+// (which Lighthouse uses too) starts it with.
+const NO_HINTS = "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,PrivacySandboxSettings4,RenderDocument,EarlyHintsPreloadForNavigation";
+
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 async function main() {
@@ -129,7 +161,7 @@ const PAGES = speedPages(existsSync(SEO) ? JSON.parse(readFileSync(SEO, "utf8"))
 async function chromeWithCookies(url, cookie) {
   const { launch } = await import("chrome-launcher");
   const puppeteer = (await import("puppeteer-core")).default;
-  const chrome = await launch({ chromeFlags: ["--headless=new"] });
+  const chrome = await launch({ chromeFlags: ["--headless=new", NO_HINTS] });
   const b = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chrome.port}` });
   const p = await b.newPage();
   const domain = new URL(url).hostname;
@@ -145,7 +177,7 @@ async function lighthouse(url, desktop, i, cookie) {
   const args = ["-y", "lighthouse@12", url, "--only-categories=performance", "--output=json",
     `--output-path=${out}`, "--quiet",
     desktop ? "--preset=desktop" : "--form-factor=mobile",
-    ...(chrome ? [`--port=${chrome.port}`, "--disable-storage-reset"] : ["--chrome-flags=--headless=new"])];
+    ...(chrome ? [`--port=${chrome.port}`, "--disable-storage-reset"] : [`--chrome-flags=--headless=new ${NO_HINTS}`])];
   try {
     execCli("npx", args, { stdio: "ignore", timeout: 240000 });
   } catch {
@@ -166,14 +198,16 @@ async function lighthouse(url, desktop, i, cookie) {
     tbt: r.audits["total-blocking-time"].numericValue,
     cls: r.audits["cumulative-layout-shift"].numericValue,
     files: fileSizes(r),
+    theme: themeFolder(r),
     finalUrl,
   };
 }
 
 const at = (raw, path) => { const b = new URL(raw); const u = new URL(path, b.origin); for (const [k, v] of b.searchParams) if (!u.searchParams.has(k)) u.searchParams.set(k, v); return u.toString(); };
-async function measure(url, desktop, cookie = "") {
-  const runs = [];
-  for (let i = 0; i < RUNS; i++) runs.push(await lighthouse(url, desktop, i, cookie));
+// Shopify's preview cookies on the clean address; without them, the preview address and its redirect.
+const SESSION = await previewCookie(PREVIEW, COOKIE);
+const OPENED = SESSION ? (() => { const u = new URL(PREVIEW); u.searchParams.delete("preview_theme_id"); return u.toString(); })() : PREVIEW;
+function summary(runs) {
   const pick = (k) => median(runs.map((r) => r[k]));
   return { score: pick("score"), lcp: pick("lcp"), tbt: pick("tbt"), cls: pick("cls"), files: sideSizes(runs.map((r) => r.files)), finalUrl: runs[0].finalUrl };
 }
@@ -183,26 +217,39 @@ const missed = [];
 console.log(`Median of ${RUNS} Lighthouse runs each, on ${PAGES.join(", ")}\n`);
 for (const path of PAGES) {
 console.log(`${path}\nform     page     score   LCP s   TBT ms   CLS     KB`);
-const LIVE_P = at(LIVE, path), PREVIEW_P = at(PREVIEW, path);
+const LIVE_P = at(LIVE, path), PREVIEW_P = at(OPENED, path);
 for (const desktop of [false, true]) {
   const form = desktop ? "desktop" : "mobile ";
-  let live, prev;
-  try {
-    live = await measure(LIVE_P, desktop);
-  } catch (e) {
-    console.log(String(e.message || e));
-    // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
-    const miss = { path, reason: String(e.message || e) };
-    if (!loginOnly([miss])) process.exit(1);
-    missed.push(miss);
-    break;
+  const runs = { live: [], prev: [] };
+  let gated = false;
+  const looksSlower = () => !PRELAUNCH && slower(summary(runs.live), summary(runs.prev));
+  for (let i = 0; oneMore(i, RUNS, looksSlower); i++) { // in turns, so a busy moment on this computer slows both
+    try {
+      runs.live.push(await lighthouse(LIVE_P, desktop, i, ""));
+    } catch (e) {
+      console.log(String(e.message || e));
+      // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
+      const miss = { path, reason: String(e.message || e) };
+      if (!loginOnly([miss])) process.exit(1);
+      missed.push(miss);
+      gated = true;
+      break;
+    }
+    try {
+      runs.prev.push(await lighthouse(PREVIEW_P, desktop, i, SESSION || COOKIE));
+    } catch (e) {
+      console.log(String(e.message || e));
+      process.exit(1);
+    }
+    // the preview's cookies lost on the way would measure live against itself, and pass
+    if (SESSION && runs.prev[i].theme && runs.prev[i].theme === runs.live[i].theme) {
+      console.log(`NOT CHECKED: ${PREVIEW_P} loaded the live theme's files, so these figures would be live's.`);
+      process.exit(1);
+    }
   }
-  try {
-    prev = await measure(PREVIEW_P, desktop, COOKIE);
-  } catch (e) {
-    console.log(String(e.message || e));
-    process.exit(1);
-  }
+  if (gated) break;
+  const live = summary(runs.live), prev = summary(runs.prev);
+  if (runs.prev.length > RUNS) console.log(`  measured again, so these are the median of ${runs.prev.length} runs each`);
   // Before launch live is the old site: it shares few files with the preview, so KB is each side's whole page.
   const cmp = compareKb(live.files, prev.files);
   live.kb = PRELAUNCH ? totalKb(live.files) : cmp.live;
@@ -212,7 +259,7 @@ for (const desktop of [false, true]) {
   }
   if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
   measured++;
-  if (prev.score < live.score || prev.lcp > live.lcp) {
+  if (slower(live, prev)) {
     if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
       worse = true;
@@ -226,7 +273,9 @@ for (const desktop of [false, true]) {
 }
 console.log("");
 }
-console.log("\nThe preview bar is hidden (pb=0); the preview redirect (about 800 ms) still counts against the preview.");
+console.log(SESSION
+  ? `\nBoth opened the same way: no preview bar or redirect, no early hints. Slower means by more than ${SCORE_MARGIN} points or ${LCP_MARGIN} s.`
+  : "\nThe preview could not be opened on the clean address, so its redirect (about 800 ms) still counts against it. The preview bar is hidden (pb=0).");
 if (PRELAUNCH) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
 if (missed.length) {
   if (worse || !loginOnly(missed, { checked: measured })) process.exit(1);
