@@ -600,7 +600,9 @@ Judged on Core Web Vitals whether or not anybody asked. Before a PR:
 - **Live and the preview are opened the same way.** A preview address costs a redirect, and Shopify's
   early hints name the live theme's files on every page, previews included, so a preview used to lose
   to live with the same code on both. The check opens the preview on the clean address with Shopify's
-  own preview cookies and turns early hints off for both (the cache is off in the page, since Chrome has no switch for it).
+  own preview cookies and turns early hints off for both (the cache is off
+  in the page, since Chrome has no switch for it). That downloads some files twice, so a page at 80 or
+  below is measured again with ordinary page loads before it fails the benchmark.
 - **PageSpeed Insights cannot test a preview theme.** It drops `preview_theme_id` and
   quietly tests the live site. Use `npm run speed`, with the preview on the store's real
   domain (`https://<domain>/?preview_theme_id=<id>`): the myshopify.com address adds a
