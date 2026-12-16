@@ -19,12 +19,11 @@
 // Both sides are opened the same way. A preview address costs a redirect (about 0.8 s), and Shopify's
 // early hints (HTTP 103) name the LIVE theme's files on every page, previews too, so a preview also
 // downloaded files it never uses and got no head start on its own. So the preview is opened on the
-// clean address with Shopify's own preview cookies, and early hints are off for both. What is left is
-// chance: on one store (Dec 2026) a copy of live's own code, five runs each, still came out 7 points and
-// 0.75 s behind live on one page, and within 3 points and 0.4 s on the rest. So the two take turns,
-// "slower" means by more than SCORE_MARGIN or LCP_MARGIN, and a page that looks slower is measured
-// ROUNDS times as often before it fails (the copy then passed everywhere). The cost: a preview up to 3
-// points or 0.3 s slower passes.
+// clean address with Shopify's own preview cookies, and early hints are off for both (chromeWithCookies).
+// With that, a copy of live's own code came out within 1 point of live (Dec 2026); before, it came out up
+// to 7 points and 0.75 s behind. Runs still swing by chance, so the two take turns, "slower" means by more
+// than SCORE_MARGIN or LCP_MARGIN, and a page that looks slower is measured ROUNDS times as often before
+// it fails. The cost: a preview up to 3 points or 0.3 s slower passes.
 //
 // KB counts only the files both sides load, matched by path with the theme id ignored. Chrome
 // fetches the files a page preloads in its Link header as early hints, and in some Lighthouse runs
@@ -32,6 +31,7 @@
 // in full. On one store that made the preview look about 350 KB heavier on every page (Dec 2026).
 // A file that read 0 bytes with a body in every run on either side is left out of both, and the
 // note says how many.
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { landedElsewhere, previewCookie } from "./preview-session.mjs";
 import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { speedPages } from "./page-list.mjs";
-import { execCli, isMain } from "../platform.mjs";
+import { command, isMain } from "../platform.mjs";
 
 /** A request's file, the same on live and preview: the page's own host dropped, the theme id and query ignored. */
 function fileKey(url, pageHost) {
@@ -71,6 +71,9 @@ export function themeFolder(report) {
   for (const q of report.audits["network-requests"].details.items) { const t = q.url.match(/\/t\/(\d+)\/assets\//)?.[1]; if (t) n.set(t, (n.get(t) || 0) + 1); }
   return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
 }
+
+/** How many of the theme's style sheets read 0 bytes: the mark of a page that got early hints. */
+export const hintedFiles = (report) => report.audits["network-requests"].details.items.filter((q) => /\/t\/\d+\/.*\.css/.test(q.url) && !q.transferSize).length;
 
 /** Each file's median over the runs that reported its size; null when no run did. */
 export function sideSizes(runs) {
@@ -122,10 +125,6 @@ export const slower = (live, prev) => prev.score < live.score - SCORE_MARGIN || 
  */
 export const oneMore = (done, runs, looksSlower) => done < runs || (done < runs * ROUNDS && (done > runs || looksSlower()));
 const ROUNDS = 3;
-// Chrome keeps only the last --disable-features it is given, so this repeats the list chrome-launcher
-// (which Lighthouse uses too) starts it with.
-const NO_HINTS = "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,PrivacySandboxSettings4,RenderDocument,EarlyHintsPreloadForNavigation";
-
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 async function main() {
@@ -158,28 +157,45 @@ const PAGES = speedPages(existsSync(SEO) ? JSON.parse(readFileSync(SEO, "utf8"))
 // preview redirect, which then sends the run to /password (one build measured an 82 KB password
 // page as a score of 100). So the cookies go into a Chrome launched here, and Lighthouse runs in
 // that Chrome without clearing its storage.
-async function chromeWithCookies(url, cookie) {
+//
+// `hints: false` also stops Chrome using early hints, by turning the cache off in the page Lighthouse
+// opens: a hinted file reaches the page through the cache. Chrome has no switch for it (159 ignores
+// --disable-features=EarlyHintsPreloadForNavigation), and every file here is loaded once, so nothing
+// else changes.
+async function chromeWithCookies(url, cookie, hints) {
   const { launch } = await import("chrome-launcher");
   const puppeteer = (await import("puppeteer-core")).default;
-  const chrome = await launch({ chromeFlags: ["--headless=new", NO_HINTS] });
+  const chrome = await launch({ chromeFlags: ["--headless=new"] });
   const b = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chrome.port}` });
   const p = await b.newPage();
   const domain = new URL(url).hostname;
-  await p.setCookie(...cookie.split(/;\s*/).filter((kv) => kv.includes("=")).map((kv) => { const k = kv.indexOf("="); return { name: kv.slice(0, k), value: kv.slice(k + 1), domain, path: "/", secure: true }; }));
+  if (cookie) await p.setCookie(...cookie.split(/;\s*/).filter((kv) => kv.includes("=")).map((kv) => { const k = kv.indexOf("="); return { name: kv.slice(0, k), value: kv.slice(k + 1), domain, path: "/", secure: true }; }));
+  if (hints) { await p.close(); b.disconnect(); return chrome; }
+  const off = async (page) => { const c = await page.createCDPSession(); await c.send("Network.enable"); await c.send("Network.setCacheDisabled", { cacheDisabled: true }); };
+  b.on("targetcreated", async (t) => { try { if (t.type() === "page") await off(await t.page()); } catch { /* the note after the figures says when it did not take */ } });
   await p.close();
-  b.disconnect();
-  return chrome;
+  return { port: chrome.port, kill: () => { b.disconnect(); return chrome.kill(); } };
 }
 
-async function lighthouse(url, desktop, i, cookie) {
+/** npx without blocking, so the cache can be turned off in the page while Lighthouse runs. */
+function npx(args, timeout) {
+  const c = command("npx", args);
+  return new Promise((done, fail) => {
+    const p = c.shell ? spawn(c.shell, { shell: true, stdio: "ignore", timeout }) : spawn(c.file, c.args, { stdio: "ignore", timeout });
+    p.on("error", fail);
+    p.on("exit", (code) => (code === 0 ? done() : fail(new Error(`npx exit ${code}`))));
+  });
+}
+
+async function lighthouse(url, desktop, i, cookie, hints = true) {
   const out = join(dir, `${desktop ? "d" : "m"}-${i}-${url.length}.json`);
-  const chrome = cookie ? await chromeWithCookies(url, cookie) : null;
+  const chrome = cookie || !hints ? await chromeWithCookies(url, cookie, hints) : null;
   const args = ["-y", "lighthouse@12", url, "--only-categories=performance", "--output=json",
     `--output-path=${out}`, "--quiet",
     desktop ? "--preset=desktop" : "--form-factor=mobile",
-    ...(chrome ? [`--port=${chrome.port}`, "--disable-storage-reset"] : [`--chrome-flags=--headless=new ${NO_HINTS}`])];
+    ...(chrome ? [`--port=${chrome.port}`, "--disable-storage-reset"] : ["--chrome-flags=--headless=new"])];
   try {
-    execCli("npx", args, { stdio: "ignore", timeout: 240000 });
+    await npx(args, 240000);
   } catch {
     throw new Error(`Lighthouse did not finish for ${url}`);
   } finally {
@@ -199,6 +215,7 @@ async function lighthouse(url, desktop, i, cookie) {
     cls: r.audits["cumulative-layout-shift"].numericValue,
     files: fileSizes(r),
     theme: themeFolder(r),
+    hinted: hintedFiles(r),
     finalUrl,
   };
 }
@@ -225,7 +242,7 @@ for (const desktop of [false, true]) {
   const looksSlower = () => !PRELAUNCH && slower(summary(runs.live), summary(runs.prev));
   for (let i = 0; oneMore(i, RUNS, looksSlower); i++) { // in turns, so a busy moment on this computer slows both
     try {
-      runs.live.push(await lighthouse(LIVE_P, desktop, i, ""));
+      runs.live.push(await lighthouse(LIVE_P, desktop, i, "", !SESSION));
     } catch (e) {
       console.log(String(e.message || e));
       // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
@@ -236,7 +253,7 @@ for (const desktop of [false, true]) {
       break;
     }
     try {
-      runs.prev.push(await lighthouse(PREVIEW_P, desktop, i, SESSION || COOKIE));
+      runs.prev.push(await lighthouse(PREVIEW_P, desktop, i, SESSION || COOKIE, !SESSION));
     } catch (e) {
       console.log(String(e.message || e));
       process.exit(1);
@@ -248,6 +265,7 @@ for (const desktop of [false, true]) {
     }
   }
   if (gated) break;
+  if (SESSION && runs.live.some((r) => r.hinted)) console.log("  live still got early hints in some runs, which the preview cannot, so live reads a little faster than it should");
   const live = summary(runs.live), prev = summary(runs.prev);
   if (runs.prev.length > RUNS) console.log(`  measured again, so these are the median of ${runs.prev.length} runs each`);
   // Before launch live is the old site: it shares few files with the preview, so KB is each side's whole page.

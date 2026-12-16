@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSizes, sideSizes, compareKb, kbNote, totalKb, slower, oneMore, themeFolder, SCORE_MARGIN, LCP_MARGIN } from "../scripts/qa/speed-walk.mjs";
+import { fileSizes, sideSizes, compareKb, kbNote, totalKb, slower, oneMore, themeFolder, hintedFiles, SCORE_MARGIN, LCP_MARGIN } from "../scripts/qa/speed-walk.mjs";
 import { previewCookie } from "../scripts/qa/preview-session.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "speed");
@@ -108,6 +108,12 @@ test("the theme folder a run loaded is the one most of its files came from", () 
   const items = (...urls) => ({ audits: { "network-requests": { details: { items: urls.map((url) => ({ url })) } } } });
   assert.equal(themeFolder(items("https://a.example/cdn/shop/t/68/assets/a.css", "https://a.example/cdn/shop/t/68/assets/b.js", "https://a.example/cdn/shop/t/66/assets/old.png")), "68");
   assert.equal(themeFolder(items("https://a.example/")), "");
+});
+
+test("a theme style sheet that read 0 bytes marks a page that got early hints", () => {
+  const r = (...items) => ({ audits: { "network-requests": { details: { items } } } });
+  assert.equal(hintedFiles(r({ url: "https://a.example/cdn/shop/t/6/assets/a.css?v=1", transferSize: 0 }, { url: "https://a.example/cdn/shop/t/6/assets/b.css", transferSize: 90 })), 1);
+  assert.equal(hintedFiles(r({ url: "https://a.example/cdn/wallets/latest/c.css", transferSize: 0 })), 0);
 });
 
 test("the preview's cookies are used only when Shopify says it served the preview theme", async (t) => {
