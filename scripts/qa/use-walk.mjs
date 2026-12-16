@@ -27,7 +27,7 @@
 //
 // Pages: design/seo-pages.json plus one page for every alternate template in templates/ (a fault on a
 // template no list names is seen by no walk), or USE_PAGES (a comma list). Browsers: USE_ENGINES, a
-// comma list of chrome, webkit and safari-16 (WebKit with the stylesheet feature Safari 16.3 and older
+// comma list of chrome, webkit and safari-16 (WebKit with the stylesheet and pop-up features Safari 16.3 and older
 // lack taken away: Shopify's account icon and Shop Pay break there, and nothing newer shows it).
 // design/use.json can accept a check for a reason: { "allow": [{ "check": "sort", "page": "/x", "why": "..." }] }.
 //
@@ -211,7 +211,7 @@ export function helpers() {
   window.__use = { up, seen, all, box, words, textBox, name, header };
 }
 
-// Safari 16.3 and older: no constructable stylesheets.
+// Safari 16.3 and older: no constructable stylesheets, no pop-ups.
 export function oldSafari() {
   const Native = window.CSSStyleSheet;
   const Illegal = function CSSStyleSheet() { throw new TypeError("Illegal constructor"); };
@@ -219,6 +219,9 @@ export function oldSafari() {
   window.CSSStyleSheet = Illegal;
   delete Document.prototype.adoptedStyleSheets;
   delete ShadowRoot.prototype.adoptedStyleSheets;
+  // no pop-ups either (they came in Safari 17): the theme then loads its own stand-in, which puts a <style> in every
+  // component it cannot give a style sheet, and the Shop Pay button draws only into an empty one
+  for (const k of ["popover", "showPopover", "hidePopover", "togglePopover"]) delete HTMLElement.prototype[k];
 }
 
 const inPage = {
