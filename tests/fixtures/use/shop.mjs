@@ -5,7 +5,9 @@ import { createServer } from "node:http";
 const SVG = '<svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="none" stroke="#111" stroke-width="3"/></svg>';
 const PIC = `<svg width="180" height="100" viewBox="0 0 180 100"><rect width="180" height="100" fill="#246"/></svg>`;
 
-const css = (bad) => `
+// nudge: the page locks when the cart opens and lets its scrollbar's room go
+const css = (bad, nudge) => `
+html:has(.open){overflow:hidden} ${nudge ? "" : "html{scrollbar-gutter:stable}"}
 *{box-sizing:border-box} body{margin:0;font:16px/1.4 Georgia,serif;background:#fff} main{display:block}
 header{position:relative;display:flex;gap:16px;align-items:center;height:64px;padding:0 20px;background:#fff;z-index:5}
 header ul{display:flex;gap:20px;list-style:none;margin:0;padding:0;flex:1} header a{color:#111;text-decoration:none;font-weight:700}
@@ -48,10 +50,10 @@ addEventListener('DOMContentLoaded',()=>{
   const s=document.querySelector('details a'); if(s&&!bad) s.onclick=(e)=>{e.preventDefault();document.querySelector('.grid').classList.toggle('sorted')};
 });`;
 
-const page = (bad, path) => `<!doctype html><html lang="en"><meta charset="utf-8"><title>Shop</title><style>${css(bad)}</style><script>${script(bad)}</script>
+const page = (bad, path, nudge) => `<!doctype html><html lang="en"><meta charset="utf-8"><title>Shop</title><style>${css(bad, nudge)}</style><script>${script(bad)}</script>
 <body><header><nav style="flex:1"><ul><li><a href="/collections/all">Fins</a></li><li><a href="/pages/more">More</a><ul><li><a href="/pages/a">Floats</a></li><li><a href="/pages/b">Safety</a></li><li><a href="/pages/c">Artists</a></li></ul></li></ul></nav>
 <button class="icon search" aria-label="Search">${SVG}</button><shopify-account></shopify-account><button class="icon cart" aria-label="Open cart">${SVG}</button></header>
-<main><div class="hero"></div>
+<main><div class="hero"></div><p style="text-align:center">Made for the water</p>
 ${path === "/" ? `<div class="row"><button class="next" aria-label="Next">&gt;</button><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><div style="height:900px"></div><div class="row slow"><div class="head"><h2>Reviews</h2><a href="/pages/a">All reviews</a> <a href="/pages/b">Write one</a><button class="next" style="z-index:3" aria-label="Next review">&gt;</button></div><div class="track">${`<div>${PIC}</div>`.repeat(6)}</div></div><button class="film" aria-label="Play the film" type="button">${PIC}</button>` : ""}
 ${path.startsWith("/collections/") ? `<section class="designs"><details><summary>Sort: Price, low to high</summary><ul>${["price-ascending", "price-descending", "title-ascending", "title-descending", "created-ascending", "created-descending"].map((v) => `<li><a href="?sort_by=${v}">${v}</a></li>`).join("")}</ul></details><div class="grid">Fins</div></section><button class="pick" type="button">Sort: Price, low to high</button>` : ""}
 ${path === "/cart" ? member + PAY : ""}</main>
@@ -61,7 +63,7 @@ ${path === "/cart" ? member + PAY : ""}</main>
 const member = '<div class="member"><input type="text" placeholder="Membership number"><button type="button">Apply</button></div>';
 const PAY = "<shopify-accelerated-checkout-cart></shopify-accelerated-checkout-cart>";
 
-export async function shop(bad) {
+export async function shop(bad, nudge = false) {
   const carts = new Map();
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, "http://x");
@@ -75,7 +77,7 @@ export async function shop(bad) {
     if (pathname === "/assets/row.js") return send("text/javascript", "export {}");
     if (pathname === "/youtube-embed") return send("text/html", "<p>film</p>");
     if (pathname === "/favicon.ico") return send("image/x-icon", "");
-    send("text/html; charset=utf-8", page(bad, pathname));
+    send("text/html; charset=utf-8", page(bad, pathname, nudge));
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => { server.closeAllConnections(); server.close(); } };

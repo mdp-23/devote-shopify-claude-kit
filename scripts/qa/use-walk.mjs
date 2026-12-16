@@ -11,7 +11,7 @@
 //   icons     a header icon or button is blank, or Chrome shows it and Safari does not
 //   search    result boxes with a line of text in an empty frame; arrows that are covered or move nothing
 //   arrows    the same for every carousel on every page
-//   drawer    opening the cart makes the page behind it narrower
+//   drawer    opening the cart makes the page behind it narrower, or moves it sideways as the scrollbar goes
 //   payment   an express checkout button is blank or takes no room, in the cart drawer or on the cart page
 //   rows      a field and the button beside it do not line up
 //   selects   a styled dropdown that still shows the browser's own control (glossy in Safari)
@@ -53,7 +53,7 @@ export const CHECKS = ["header", "menu", "icons", "search", "arrows", "drawer", 
 export const ENGINES = { chrome: "Chrome", webkit: "Safari's engine", "safari-16": "Safari 16.3 and older" };
 export const MENU_WIDTHS = [760, 1000, 1200];
 export const HEADER_WIDTHS = [760, 900, 1000, 1200, 1440];
-export const DRAWER_WIDTHS = [1000, 1200];
+export const DRAWER_WIDTHS = [800, 1000, 1200]; // a theme can scroll the document on a tablet and a box inside it on a computer
 
 // ------------------------------------------------------------------------------ pure rules
 
@@ -364,6 +364,19 @@ const inPage = {
   },
   checkoutShows() { const { seen, all, words, box } = window.__use; return all('button, a, input[type="submit"]').some((e) => seen(e) && /check ?out/i.test(`${words(e)} ${e.value || ""} ${e.name || ""}`) && box(e)[0] < innerWidth && box(e)[0] + box(e)[2] > 0); },
   pageWidth() { return (document.querySelector("main") || document.body).getBoundingClientRect().width; },
+  // the room the scrollbar takes, on the document or on a box the theme scrolls the page in
+  scrollbar() {
+    let room = innerWidth - document.documentElement.clientWidth;
+    for (let e = document.querySelector("main"); e && e !== document.documentElement; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) room += e.offsetWidth - e.clientWidth;
+    return room;
+  },
+  // the left and right edges of the page and of what sits still in it; elements are kept, so the same ones are read twice
+  edges() {
+    const { seen, all } = window.__use;
+    const main = document.querySelector("main") || document.body;
+    window.__edges ||= [main, ...all("h1, h2, h3, p, form, button, img").filter((e) => main.contains(e) && seen(e))];
+    return window.__edges.map((e) => { const b = e.getBoundingClientRect(); return e.isConnected ? [b.left, b.right] : null; });
+  },
   pauseAll() { for (const v of document.querySelectorAll("video")) v.pause(); const s = document.createElement("style"); s.textContent = "#PBarNextFrameWrapper,#preview-bar-iframe{display:none!important}"; document.head.append(s); },
   poster() { // the first thing that looks like a film waiting for a click
     const { seen, box, name } = window.__use;
@@ -393,6 +406,15 @@ const inPage = {
   },
 };
 
+// How far the page moved sideways between two readings of `edges`, 0 when it held still. The page's own
+// edges and something in it must both move: a carousel turning moves only its slides, and a theme that
+// holds the scrollbar's room with padding inside the page moves only the page's edge.
+export function sideways(was, now) {
+  const gap = (i) => (was[i] && now[i] ? Math.max(Math.abs(was[i][0] - now[i][0]), Math.abs(was[i][1] - now[i][1])) : 0);
+  const inside = was.slice(1).reduce((most, _, i) => Math.max(most, gap(i + 1)), 0);
+  return gap(0) > 1 && inside > 1 ? gap(0) : 0;
+}
+
 // ------------------------------------------------------------------------------ the walk
 
 const TRACKERS = /google-analytics|googletagmanager|doubleclick|googleadservices|facebook|tiktok|pinterest|clarity\.ms|hotjar|klaviyo|bat\.bing|monorail|\/api\/collect/;
@@ -401,7 +423,7 @@ const wait = (p, ms) => p.waitForTimeout(ms);
 async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
   const pw = await import("playwright");
   const { chromium, webkit } = pw.chromium ? pw : pw.default;
-  const browser = id === "chrome" ? await chromium.launch({ channel: "chrome" }) : await webkit.launch();
+  const browser = id === "chrome" ? await chromium.launch({ channel: "chrome", ignoreDefaultArgs: ["--hide-scrollbars"] }) /* a scrollbar that takes up room, as on Windows or a Mac with a mouse: hidden, a page that nudges when it goes looks still */ : await webkit.launch();
   const label = ENGINES[id], old = id === "safari-16";
   const errors = new Map(), unanswered = new Set(); // pages where the store turned a request away: a script that stops there is not the theme's fault
   try {
@@ -445,7 +467,9 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
         if (!size && check === "payment" && !drawn.get(key)) continue;
         if (!size) { add(check, `${what} "${b.name}" takes no room`); continue; }
         if (b.box[1] < 0 || b.box[1] + b.box[3] > img.height) continue;
-        if (inkShare(img, b.box) < 0.004) add(check, `${what} "${b.name}" is blank (${Math.round(b.box[2])}x${Math.round(b.box[3])})`, await picture(`${check}-blank`));
+        // 2px in from its edge: a box that ends part way through a pixel takes in a row of whatever sits beside it
+        const inner = [b.box[0] + 2, b.box[1] + 2, Math.max(1, b.box[2] - 4), Math.max(1, b.box[3] - 4)];
+        if (inkShare(img, inner) < 0.004) add(check, `${what} "${b.name}" is blank (${Math.round(b.box[2])}x${Math.round(b.box[3])})`, await picture(`${check}-blank`));
       }
     };
     const arrows = async (scope) => {
@@ -568,16 +592,19 @@ async function walkEngine(id, { base, pages, find, miss, note, PNG }) {
         for (const width of old ? [1200] : DRAWER_WIDTHS) {
           await p.evaluate(() => sessionStorage.clear()); // a drawer remembered as open is open again on the next page
           if (!(await open("/", width))) return;
-          const was = await run("pageWidth");
+          const was = await run("pageWidth"), still = await run("edges");
           const opener = p.locator('header [data-testid*="cart"], header button[aria-label*="cart" i], header a[href$="/cart"], header [class*="cart"] button').locator("visible=true").first();
           if (!(await opener.count())) { note(`${label}: no cart button found in the header at ${width}px, so the cart drawer was not checked there`); continue; }
+          if (id === "chrome" && (await run("scrollbar")) < 1) note(`${label}: no scrollbar takes up room at ${width}px, so whether the page moves sideways as it goes was not checked there`);
           await opener.click({ timeout: 5000 });
           await wait(p, 4500);
           if (new URL(p.url()).pathname.endsWith("/cart")) { note(`${label}: the cart icon opens the cart page, so there is no drawer to check`); break; }
           if (!(await count())) throw new Error("the cart emptied itself, so its drawer was not checked");
           if (!(await run("checkoutShows"))) { note(`${label}: the cart button opened nothing with a checkout button at ${width}px, so the cart drawer was not checked there`); continue; }
           const now = await run("pageWidth");
-          if (Math.abs(now - was) > 20) /* a scrollbar going is not a squeeze */ add("drawer", `opening the cart squeezes the page from ${Math.round(was)}px to ${Math.round(now)}px wide in a ${width}px window`, await picture(`drawer-${width}`));
+          const nudge = sideways(still, await run("edges"));
+          if (Math.abs(now - was) > 20) add("drawer", `opening the cart squeezes the page from ${Math.round(was)}px to ${Math.round(now)}px wide in a ${width}px window`, await picture(`drawer-${width}`));
+          else if (nudge) add("drawer", `opening the cart moves the page ${Math.round(nudge)}px sideways in a ${width}px window, because its scrollbar goes: hold the scrollbar's room open while the page is locked`);
           const pay = await run("payButtons"); await wait(p, 500);
           if (!pay.length) note(`${label}: no express checkout buttons in the cart drawer`);
           await blank("the cart drawer's express button", pay.length ? await run("payButtons") : [], "payment");

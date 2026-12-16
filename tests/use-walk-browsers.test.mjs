@@ -15,9 +15,9 @@ const MODULES = process.env.USE_WALK_MODULES;
 const inKit = existsSync(join(KIT, "tests", "fixtures", "use", "shop.mjs"));
 const skip = !inKit ? "runs in the kit only" : !MODULES ? "set USE_WALK_MODULES to a node_modules with playwright and pngjs" : false;
 
-async function walk(t, bad) {
+async function walk(t, bad, { nudge = false, only = {} } = {}) {
   const { shop } = await import("./fixtures/use/shop.mjs");
-  const site = await shop(bad), repo = mkdtempSync(join(tmpdir(), "use-walk-"));
+  const site = await shop(bad, nudge), repo = mkdtempSync(join(tmpdir(), "use-walk-"));
   t.after(() => { site.close(); rmSync(repo, { recursive: true, force: true }); });
   cpSync(join(KIT, "scripts"), join(repo, "scripts"), { recursive: true });
   symlinkSync(MODULES, join(repo, "node_modules"));
@@ -25,6 +25,7 @@ async function walk(t, bad) {
   writeFileSync(join(repo, "design", "seo-pages.json"), JSON.stringify({ pages: ["/", "/collections/all"] }));
   const env = { ...process.env, PREVIEW_URL: `${site.url}?preview_theme_id=2`, WALK_PACE_MS: "0" };
   for (const k of ["USE_PAGES", "USE_ENGINES", "NODE_TEST_CONTEXT", "PREVIEW_COOKIE"]) delete env[k];
+  Object.assign(env, only);
   const out = await new Promise((ok) => {
     const child = spawn(process.execPath, [join(repo, "scripts", "qa", "use-walk.mjs")], { cwd: repo, env });
     let text = ""; child.stdout.on("data", (d) => (text += d)); child.stderr.on("data", (d) => (text += d));
@@ -63,4 +64,11 @@ test("every fault is found on the broken shop", { skip }, async (t) => {
 test("the same shop with every fault fixed passes", { skip }, async (t) => {
   const r = await walk(t, false);
   assert.equal(r.status, 0, r.text);
+});
+
+test("a page that only nudges sideways when its scrollbar goes fails, and nothing else does", { skip }, async (t) => {
+  const r = await walk(t, false, { nudge: true, only: { USE_PAGES: "/", USE_ENGINES: "chrome" } });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /FAIL drawer: opening the cart moves the page \d+px sideways in a 1000px window/, r.text);
+  assert.doesNotMatch(r.text, /FAIL (?!drawer|\/)\w+:/, r.text);
 });

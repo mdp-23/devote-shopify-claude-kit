@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  sideways,
   applyAllow, cartCandidates, enginesToRun, errorPlace, headerChanges, inkShare, looseText, merged, realError, rowProblem, safariOnly, templatePages,
 } from "../scripts/qa/use-walk.mjs";
 
@@ -87,4 +88,13 @@ test("one fault both browsers hit, each in its own words, is not a Safari fault"
   assert.equal(errorPlace([...chrome.keys()][0]), "a.js:40");
   assert.deepEqual(safariOnly(webkit, chrome).map((e) => e.text), ["TypeError: Illegal constructor"]);
   assert.deepEqual(safariOnly(webkit, undefined), []);
+});
+
+test("a page that moves as the cart opens fails; a turning carousel or padding inside the page does not", () => {
+  const was = [[0, 987], [40, 400], [600, 900]];
+  assert.equal(sideways(was, [[0, 1000], [40, 400], [613, 913]]), 13);
+  assert.equal(sideways(was, was), 0);
+  assert.equal(sideways(was, [[0, 987], [-300, 60], [600, 900]]), 0, "only a slide moved");
+  assert.equal(sideways(was, [[0, 1000], [40, 400], [600, 900]]), 0, "only the page's edge moved");
+  assert.equal(sideways(was, [[0, 1000], null, [613, 913]]), 13, "something left the page meanwhile");
 });

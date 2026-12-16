@@ -911,7 +911,8 @@ Each of these reached a client review once. They are here so they reach nobody e
   It fails a header whose font or colour changes between 760px and 1440px, a menu that opens as loose
   text over the page, a header icon or express checkout button that is blank, search results that are
   empty boxes, arrows that are covered, move nothing or, clicked the moment they show on a slow
-  connection, submit the search form, a cart drawer that squeezes the page, a field and button out of
+  connection, submit the search form, a cart drawer that squeezes the page or nudges it sideways as the scrollbar
+  goes (Chrome runs with its scrollbar showing for this), a field and button out of
   line, a dropdown left with the browser's own control, a hover underline older Safaris never draw, a
   video that needs two clicks in Safari, a sort that reloads or jumps the page or whose
   list is cut off on a phone, and a sort button whose
