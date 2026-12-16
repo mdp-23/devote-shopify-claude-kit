@@ -21,9 +21,12 @@
 // downloaded files it never uses and got no head start on its own. So the preview is opened on the
 // clean address with Shopify's own preview cookies, and early hints are off for both (chromeWithCookies).
 // With that, a copy of live's own code came out within 1 point of live (Dec 2026); before, it came out up
-// to 7 points and 0.75 s behind. Runs still swing by chance, so the two take turns, "slower" means by more
+// to 7 points and 0.75 s behind. Same address (pb=0 on both) and neither always second matter too: 45
+// runs a side without them put one preview 4 points under live, and 15 with them put it level. Runs still swing by chance, so the two take turns, "slower" means by more
 // than SCORE_MARGIN or LCP_MARGIN, and a page that looks slower is measured ROUNDS times as often before
-// it fails. The cost: a preview up to 3 points or 0.3 s slower passes.
+// it fails. Even then, nine runs a side put one median 4 points under an equal one about one time in ten,
+// so it fails only when the runs also rank worse than chance explains (surelySlower). The cost: a preview
+// up to 3 points or 0.3 s slower passes.
 //
 // KB counts only the files both sides load, matched by path with the theme id ignored. Chrome
 // fetches the files a page preloads in its Link header as early hints, and in some Lighthouse runs
@@ -118,6 +121,24 @@ export function kbNote(c) {
 export const SCORE_MARGIN = 3, LCP_MARGIN = 0.3;
 /** True when the preview is slower than live by more than the same code can be from itself. */
 export const slower = (live, prev) => prev.score < live.score - SCORE_MARGIN || prev.lcp > live.lcp + LCP_MARGIN;
+/**
+ * How sure the runs are that one side is worse: the rank-sum test, as a z score. One median can sit 4
+ * points under another by luck, because single runs of one page differ by 15 points or more.
+ * @param {number[]} live @param {number[]} prev each run's figure, where a higher one is worse
+ */
+export function rankZ(live, prev) {
+  const u = prev.reduce((n, p) => n + live.reduce((m, l) => m + (p > l ? 1 : p === l ? 0.5 : 0), 0), 0);
+  return (u - (live.length * prev.length) / 2) / Math.sqrt((live.length * prev.length * (live.length + prev.length + 1)) / 12);
+}
+const SURE = 1.645; // 95 times in 100, one side
+/** The verdict: past the margin, and by more than chance between these runs explains. */
+export function surelySlower(live, prev) {
+  const mid = (k) => [median(live.map((r) => r[k])), median(prev.map((r) => r[k]))];
+  const [ls, ps] = mid("score"), [ll, pl] = mid("lcp");
+  return (ps < ls - SCORE_MARGIN && rankZ(live.map((r) => -r.score), prev.map((r) => -r.score)) > SURE)
+    || (pl > ll + LCP_MARGIN && rankZ(live.map((r) => r.lcp), prev.map((r) => r.lcp)) > SURE);
+}
+
 /**
  * Whether to run each side once more. A page that looks slower after its first runs is measured ROUNDS
  * times as often and judged once, on all of them: stopping at the first good figure would let a real
@@ -224,6 +245,8 @@ const at = (raw, path) => { const b = new URL(raw); const u = new URL(path, b.or
 // Shopify's preview cookies on the clean address; without them, the preview address and its redirect.
 const SESSION = await previewCookie(PREVIEW, COOKIE);
 const OPENED = SESSION ? (() => { const u = new URL(PREVIEW); u.searchParams.delete("preview_theme_id"); return u.toString(); })() : PREVIEW;
+/** Live with the preview address's own settings (pb=0), so both sides open the same address. */
+const sameQuery = (live, opened) => { const u = new URL(live); for (const [k, v] of new URL(opened).searchParams) u.searchParams.set(k, v); return u.toString(); };
 function summary(runs) {
   const pick = (k) => median(runs.map((r) => r[k]));
   return { score: pick("score"), lcp: pick("lcp"), tbt: pick("tbt"), cls: pick("cls"), files: sideSizes(runs.map((r) => r.files)), finalUrl: runs[0].finalUrl };
@@ -234,30 +257,37 @@ const missed = [];
 console.log(`Median of ${RUNS} Lighthouse runs each, on ${PAGES.join(", ")}\n`);
 for (const path of PAGES) {
 console.log(`${path}\nform     page     score   LCP s   TBT ms   CLS     KB`);
-const LIVE_P = at(LIVE, path), PREVIEW_P = at(OPENED, path);
+const LIVE_P = at(SESSION ? sameQuery(LIVE, OPENED) : LIVE, path), PREVIEW_P = at(OPENED, path);
 for (const desktop of [false, true]) {
   const form = desktop ? "desktop" : "mobile ";
   const runs = { live: [], prev: [] };
   let gated = false;
   const looksSlower = () => !PRELAUNCH && slower(summary(runs.live), summary(runs.prev));
   for (let i = 0; oneMore(i, RUNS, looksSlower); i++) { // in turns, so a busy moment on this computer slows both
-    try {
-      runs.live.push(await lighthouse(LIVE_P, desktop, i, "", !SESSION));
-    } catch (e) {
-      console.log(String(e.message || e));
-      // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
-      const miss = { path, reason: String(e.message || e) };
-      if (!loginOnly([miss])) process.exit(1);
-      missed.push(miss);
-      gated = true;
-      break;
-    }
-    try {
-      runs.prev.push(await lighthouse(PREVIEW_P, desktop, i, SESSION || COOKIE, !SESSION));
-    } catch (e) {
-      console.log(String(e.message || e));
-      process.exit(1);
-    }
+    const sides = [
+      async () => {
+        try {
+          runs.live.push(await lighthouse(LIVE_P, desktop, i, "", !SESSION));
+        } catch (e) {
+          console.log(String(e.message || e));
+          // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
+          const miss = { path, reason: String(e.message || e) };
+          if (!loginOnly([miss])) process.exit(1);
+          missed.push(miss);
+          gated = true;
+        }
+      },
+      async () => {
+        try {
+          runs.prev.push(await lighthouse(PREVIEW_P, desktop, i, SESSION || COOKIE, !SESSION));
+        } catch (e) {
+          console.log(String(e.message || e));
+          process.exit(1);
+        }
+      },
+    ];
+    for (const side of i % 2 ? sides.reverse() : sides) if (!gated) await side(); // and neither always goes second
+    if (gated) break;
     // the preview's cookies lost on the way would measure live against itself, and pass
     if (SESSION && runs.prev[i].theme && runs.prev[i].theme === runs.live[i].theme) {
       console.log(`NOT CHECKED: ${PREVIEW_P} loaded the live theme's files, so these figures would be live's.`);
@@ -277,11 +307,13 @@ for (const desktop of [false, true]) {
   }
   if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
   measured++;
-  if (slower(live, prev)) {
+  if (slower(live, prev) && !PRELAUNCH && !surelySlower(runs.live, runs.prev)) {
+    console.log(`  the preview reads slower on ${form.trim()}, but no more than chance between the runs (scores: live ${runs.live.map((r) => r.score).join(" ")}; preview ${runs.prev.map((r) => r.score).join(" ")})`);
+  } else if (slower(live, prev)) {
     if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
       worse = true;
-      console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path})`);
+      console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path}; scores: live ${runs.live.map((r) => r.score).join(" ")}; preview ${runs.prev.map((r) => r.score).join(" ")})`);
     }
   }
   if (!desktop && prev.score <= MOBILE_FLOOR) {

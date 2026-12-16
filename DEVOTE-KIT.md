@@ -594,12 +594,13 @@ Judged on Core Web Vitals whether or not anybody asked. Before a PR:
   preview against live, median of five runs each taken in turns, and exits 1 at 80 or below, or when
   the preview is slower than live by more than the same code differs from itself (`SCORE_MARGIN` and
   `LCP_MARGIN` in `scripts/qa/speed-walk.mjs`). A page that looks slower is measured three
-  times as often before it fails, so up to 3 points or 0.3 s slower passes. Numbers go in the PR or the handover message. Worse
+  times as often before it fails, and fails only when the runs rank worse than chance explains.
+  Up to 3 points or 0.3 s slower passes. Numbers go in the PR or the handover message. Worse
   numbers are the report, and the work is not finished.
 - **Live and the preview are opened the same way.** A preview address costs a redirect, and Shopify's
   early hints name the live theme's files on every page, previews included, so a preview used to lose
   to live with the same code on both. The check opens the preview on the clean address with Shopify's
-  own preview cookies and turns early hints off for both.
+  own preview cookies and turns early hints off for both (the cache is off in the page, since Chrome has no switch for it).
 - **PageSpeed Insights cannot test a preview theme.** It drops `preview_theme_id` and
   quietly tests the live site. Use `npm run speed`, with the preview on the store's real
   domain (`https://<domain>/?preview_theme_id=<id>`): the myshopify.com address adds a

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSizes, sideSizes, compareKb, kbNote, totalKb, slower, oneMore, themeFolder, hintedFiles, SCORE_MARGIN, LCP_MARGIN } from "../scripts/qa/speed-walk.mjs";
+import { fileSizes, sideSizes, compareKb, kbNote, totalKb, slower, surelySlower, rankZ, oneMore, themeFolder, hintedFiles, SCORE_MARGIN, LCP_MARGIN } from "../scripts/qa/speed-walk.mjs";
 import { previewCookie } from "../scripts/qa/preview-session.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "speed");
@@ -95,6 +95,21 @@ test("slower: the difference the same code has from itself is not a fail, more t
   assert.equal(slower(live, { score: 84 - SCORE_MARGIN, lcp: 4.2 + LCP_MARGIN }), false);
   assert.equal(slower(live, { score: 84 - SCORE_MARGIN - 1, lcp: 4.2 }), true);
   assert.equal(slower(live, { score: 84, lcp: 4.2 + LCP_MARGIN + 0.1 }), true);
+});
+
+test("a page fails only when its runs rank slower than chance explains", () => {
+  const runs = (scores, lcp = 3) => scores.map((score) => ({ score, lcp }));
+  const live = [79, 82, 83, 85, 87, 88, 90, 94, 95];
+  // same spread, median 4 lower: luck
+  assert.equal(surelySlower(runs(live), runs([78, 80, 82, 83, 83, 89, 91, 94, 96])), false);
+  // the whole set 8 lower: slower
+  assert.equal(surelySlower(runs(live), runs(live.map((s) => s - 8))), true);
+  // sure, but inside the margin
+  assert.equal(surelySlower(runs(Array(9).fill(99)), runs(Array(9).fill(97))), false);
+  // LCP alone
+  const lcp = (ms) => ms.map((l) => ({ score: 99, lcp: l }));
+  assert.equal(surelySlower(lcp([0.8, 0.8, 0.9]), lcp([1.5, 1.6, 1.6])), true);
+  assert.equal(rankZ([1, 2, 3], [1, 2, 3]), 0);
 });
 
 test("a page is measured once, or three times as often when it looks slower, never until it looks good", () => {
