@@ -20,13 +20,14 @@
 // early hints (HTTP 103) name the LIVE theme's files on every page, previews too, so a preview also
 // downloaded files it never uses and got no head start on its own. So the preview is opened on the
 // clean address with Shopify's own preview cookies, and early hints are off for both (chromeWithCookies).
-// With that, a copy of live's own code came out within 1 point of live (Dec 2026); before, it came out up
-// to 7 points and 0.75 s behind. Same address (pb=0 on both) and neither always second matter too: 45
-// runs a side without them put one preview 4 points under live, and 15 with them put it level. Runs still swing by chance, so the two take turns, "slower" means by more
-// than SCORE_MARGIN or LCP_MARGIN, and a page that looks slower is measured ROUNDS times as often before
-// it fails. Even then, nine runs a side put one median 4 points under an equal one about one time in ten,
-// so it fails only when the runs also rank worse than chance explains (surelySlower). The cost: a preview
-// up to 3 points or 0.3 s slower passes.
+// They open the same address (pb=0 on both), in turns, and neither always goes second. On one store (Dec
+// 2026), 30 runs each that way put live, a copy of live's code and a rebuild at 80, 80 and 81; opened the
+// old way the copy read up to 7 points under live.
+//
+// Runs of one page still swing by 15 points, and neighbouring runs drift together, so nine runs a side put
+// that same rebuild 4 points under live once. A page fails only when it is past SCORE_MARGIN or LCP_MARGIN,
+// ranks worse than chance explains over ROUNDS times the runs (surelySlower), and does both again in a
+// second, separate set. The cost: a preview up to 3 points or 0.3 s slower passes.
 //
 // KB counts only the files both sides load, matched by path with the theme id ignored. Chrome
 // fetches the files a page preloads in its Link header as early hints, and in some Lighthouse runs
@@ -241,6 +242,7 @@ async function lighthouse(url, desktop, i, cookie, hints = true) {
   };
 }
 
+const scores = (runs, from = 0, to) => ["live", "prev"].map((k) => `${k === "prev" ? "preview" : k} ${runs[k].slice(from, to).map((r) => r.score).join(" ")}`).join(", ");
 const at = (raw, path) => { const b = new URL(raw); const u = new URL(path, b.origin); for (const [k, v] of b.searchParams) if (!u.searchParams.has(k)) u.searchParams.set(k, v); return u.toString(); };
 // Shopify's preview cookies on the clean address; without them, the preview address and its redirect.
 const SESSION = await previewCookie(PREVIEW, COOKIE);
@@ -263,7 +265,7 @@ for (const desktop of [false, true]) {
   const runs = { live: [], prev: [] };
   let gated = false;
   const looksSlower = () => !PRELAUNCH && slower(summary(runs.live), summary(runs.prev));
-  for (let i = 0; oneMore(i, RUNS, looksSlower); i++) { // in turns, so a busy moment on this computer slows both
+  const pair = async (i) => { // in turns, so a busy moment on this computer slows both
     const sides = [
       async () => {
         try {
@@ -287,13 +289,14 @@ for (const desktop of [false, true]) {
       },
     ];
     for (const side of i % 2 ? sides.reverse() : sides) if (!gated) await side(); // and neither always goes second
-    if (gated) break;
+    if (gated) return;
     // the preview's cookies lost on the way would measure live against itself, and pass
     if (SESSION && runs.prev[i].theme && runs.prev[i].theme === runs.live[i].theme) {
       console.log(`NOT CHECKED: ${PREVIEW_P} loaded the live theme's files, so these figures would be live's.`);
       process.exit(1);
     }
-  }
+  };
+  for (let i = 0; !gated && oneMore(i, RUNS, looksSlower); i++) await pair(i);
   if (gated) break;
   if (SESSION && runs.live.some((r) => r.hinted)) console.log("  live still got early hints in some runs, which the preview cannot, so live reads a little faster than it should");
   const live = summary(runs.live), prev = summary(runs.prev);
@@ -307,13 +310,20 @@ for (const desktop of [false, true]) {
   }
   if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
   measured++;
+  // Neighbouring runs drift together, so one set can be slower from start to end by luck: it has to happen twice.
+  const confirmed = async () => {
+    for (let i = RUNS * ROUNDS; i < RUNS * ROUNDS * 2; i++) await pair(i);
+    return surelySlower(runs.live.slice(RUNS * ROUNDS), runs.prev.slice(RUNS * ROUNDS));
+  };
   if (slower(live, prev) && !PRELAUNCH && !surelySlower(runs.live, runs.prev)) {
-    console.log(`  the preview reads slower on ${form.trim()}, but no more than chance between the runs (scores: live ${runs.live.map((r) => r.score).join(" ")}; preview ${runs.prev.map((r) => r.score).join(" ")})`);
+    console.log(`  the preview reads slower on ${form.trim()}, but no more than chance between the runs (${scores(runs)})`);
+  } else if (!PRELAUNCH && slower(live, prev) && !(await confirmed())) {
+    console.log(`  the preview read slower on ${form.trim()}, and a second set of runs did not repeat it (first: ${scores(runs, 0, RUNS * ROUNDS)}; second: ${scores(runs, RUNS * ROUNDS)})`);
   } else if (slower(live, prev)) {
     if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
       worse = true;
-      console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path}; scores: live ${runs.live.map((r) => r.score).join(" ")}; preview ${runs.prev.map((r) => r.score).join(" ")})`);
+      console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path}; ${scores(runs)})`);
     }
   }
   if (!desktop && prev.score <= MOBILE_FLOOR) {
