@@ -4,7 +4,7 @@
 // while code kept being pushed; one more push of templates/index.json would have wiped it.
 // People edit a live Shopify theme in the editor, and a repo push does not know.
 //
-//   npm run deploy                   # QA, push code, then carry-over, forms, SEO, accessibility, widths, browsers, visual,
+//   npm run deploy                   # QA, push code, then carry-over, forms, SEO, accessibility, widths, browsers, use, visual,
 //                                    # live comparison, journeys and speed on the preview
 //   npm run deploy -- --skip-walks   # while iterating: no SEO or speed, and it says so (not for handover)
 //   npm run deploy -- --recheck-all  # every page walk on every page: ignores design/check-ledger.json, which
@@ -24,7 +24,8 @@
 //                                    # push only these editor files of yours (parallel page builds);
 //                                    # --json and --page can also be repeated, and every copy counts
 // Runs one at a time: a second deploy waits for the first (lock in .deploy.lock), so two
-// people or agents deploying together never interleave a pull, a baseline and a push.
+// people or agents deploying together never interleave a pull, a baseline and a push. A lock left by a
+// run that was killed is cleared (scripts/deploy-lock.mjs).
 //
 // Editor-owned files: templates/**/*.json, config/settings_data.json, sections/*.json (the
 // header and footer groups) and locales/*.json (Edit default theme content). Every deploy first pulls them from the target theme and compares
@@ -46,7 +47,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviewLink } from "./approval.mjs";
-import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } from "./platform.mjs";
+import { execCli, flag, flagList, flagValues, slashes, slashKeys } from "./platform.mjs";
+import { takeLock } from "./deploy-lock.mjs";
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
@@ -94,14 +96,8 @@ const INCOMING = join(ROOT, ".theme-incoming");
 
 // one deploy at a time
 const LOCK = join(ROOT, ".deploy.lock");
-for (let waited = 0; ; waited += 2) {
-  try { mkdirSync(LOCK); break; } catch {
-    if (waited === 0) console.log("Another deploy is running. Waiting for it to finish...");
-    if (waited > 900) { console.log(`Still locked after 15 minutes. If no deploy is running, remove ${LOCK}.`); process.exit(1); }
-    sleepSync(2000);
-  }
-}
-const unlock = () => { try { rmSync(LOCK, { recursive: true, force: true }); } catch {} };
+const unlock = takeLock(LOCK, { waiting: "Another deploy is running. Waiting for it to finish..." });
+if (!unlock) process.exit(1);
 process.on("exit", unlock);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 // locales too: the theme editor's "Edit default theme content" writes locales/*.json
@@ -415,7 +411,7 @@ saveCodeBase({ ...remoteCode, ...localCode });
 // push; the theme is an unpublished preview (or a development store's live theme), so no customer has seen it. A FAIL here
 // means the preview is not ready to hand over, and the exit code says so.
 if (SKIP_WALKS) {
-  console.log("\nCarry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, journeys and speed NOT CHECKED (--skip-walks). Run a full npm run deploy before any handover.");
+  console.log("\nCarry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, using the site, visual, live comparison, journeys and speed NOT CHECKED (--skip-walks). Run a full npm run deploy before any handover.");
   process.exit(0);
 }
 if (!DOMAIN) {
@@ -476,13 +472,16 @@ for (const [label, script, env] of SMALL ? [
   ["widths", "scripts/qa/widths-walk.mjs", { PREVIEW_URL }],
   ["Safari, Firefox and phones", "scripts/qa/browsers-walk.mjs", { PREVIEW_URL }],
   ["visual", "scripts/qa/visual-walk.mjs", { PREVIEW_URL }],
-  // Live is the reference for these two. Before launch the live address still serves the old site,
-  // which is not a Shopify theme to compare with, so they are left out and the QA pass says so.
+  // Live is the reference for this one and the journeys. Before launch the live address still serves the
+  // old site, which is not a Shopify theme to compare with, so they are left out and the QA pass says so.
   ...(PRELAUNCH ? [] : [
     ["live comparison", "scripts/qa/live-compare-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }],
-    ["journeys", "scripts/qa/journeys-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }],
   ]),
   ["speed", "scripts/qa/speed-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl, RUNS: process.env.RUNS || "3" }],
+  // Last: these two click and type like a shopper, which Shopify's bot check stops on a store with no
+  // crawler access signature, and once that happens no check after them runs.
+  ...(PRELAUNCH ? [] : [["journeys", "scripts/qa/journeys-walk.mjs", { PREVIEW_URL, LIVE_URL: target.liveUrl }]]),
+  ["using the site", "scripts/qa/use-walk.mjs", { PREVIEW_URL }],
 ]) {
   // A store limiting this computer: stop here rather than hammer it with the walks left
   if (throttled()) { failedWalks.push(`${label} (not run: ${THROTTLED_MESSAGE})`); continue; }
@@ -542,7 +541,7 @@ if (SCOPE) {
   if (visualToLook) console.log(`${visualToLook} picture(s) changed or are new (parity/visual/pending.json). The person approving looks at each one.`);
   process.exit(0);
 }
-const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
+const FULL_WALKS = ["carry-over", "forms", "SEO", "accessibility", "widths", "Safari, Firefox and phones", "using the site", "visual", ...(PRELAUNCH ? [] : ["live comparison", "journeys"]), "speed"];
 console.log(`\nPushed to the ${TARGET_IS_LIVE ? "development store's live theme" : "preview"}. ${and(["QA", "code review", "security review", ...passedWalks(FULL_WALKS)])} ${ledger?.skipped.length ? "passed on every page they ran on" : "all passed"}.`);
 for (const l of ledger?.summary() || []) console.log(l);
 if (allNotRun.length) console.log(`NOT CHECKED: ${allNotRun.join(", ")}${PRELAUNCH ? " (live comparison and journeys: the live address still serves the old site)" : ""}. Say so in the handover.`);

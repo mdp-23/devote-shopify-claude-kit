@@ -369,9 +369,11 @@ export function slugOf(s) {
 
 // Installed on every page before its own scripts. "laid": drawn with a size and not hidden;
 // "seen": laid, its centre on the screen and nothing else drawn on top of it.
-function installHelpers() {
+export function installHelpers() {
   const laid = (e) => {
     if (!e || !e.isConnected || !e.getClientRects().length) return false;
+    // what a closed details holds still has a size in Chrome
+    if (e.checkVisibility && !e.checkVisibility()) return false;
     const r = e.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return false;
     for (let x = e; x && x.nodeType === 1; x = x.parentElement || x.getRootNode()?.host) {
@@ -722,9 +724,15 @@ async function searchJourney(ctx) {
 
 // Make a hidden control clickable the way a shopper would: open its closed details, the phone
 // filter drawer, then use its label if the input itself is drawn as something else.
-async function reveal(ctx, h) {
-  const { page } = ctx;
-  for (let t = 0; t < 4 && !(await h.evaluate((e) => window.__dj.laid(e))); t++) {
+export async function reveal(ctx, h, { twins = true } = {}) {
+  const drawn = async () => {
+    if (await h.evaluate((e) => window.__dj.laid(e))) return h;
+    const lab = (await h.evaluateHandle((e) => (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)) || e.closest("label"))).asElement();
+    return lab && (await lab.evaluate((e) => window.__dj.laid(e))) ? lab : null;
+  };
+  for (let t = 0; t < 4; t++) {
+    const now = await drawn();
+    if (now) return now;
     // a button that says it opens a box holding this one (aria-controls), as on popout lists and filter sidebars
     const toggle = await h.evaluateHandle((e) => {
       for (let x = e.parentElement; x; x = x.parentElement) {
@@ -743,10 +751,29 @@ async function reveal(ctx, h) {
     if (open && t <= 1) { await ctx.click(open); await sleep(700); continue; }
     break;
   }
-  if (await h.evaluate((e) => window.__dj.laid(e))) return h;
-  const lab = await h.evaluateHandle((e) => (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)) || e.closest("label"));
-  const l = lab.asElement();
-  return l && (await l.evaluate((e) => window.__dj.laid(e))) ? l : null;
+  const now = await drawn();
+  if (now || !twins) return now;
+  // A theme often holds the same choice twice, in the desktop bar and in the phone drawer. This was
+  // the copy this screen never shows, so try the others.
+  const others = await h.evaluateHandle((e) => (e.name ? [...document.querySelectorAll(`${e.tagName}[name="${CSS.escape(e.name)}"]`)].filter((o) => o !== e && o.value === e.value) : []));
+  for (const o of (await others.getProperties()).values()) {
+    const el = o.asElement(), shown = el && await reveal(ctx, el, { twins: false });
+    if (shown) return shown;
+  }
+  return null;
+}
+
+// A phone drawer often holds its choices until "Show 24 products" or "Apply" is pressed: wait a
+// moment for the list to change by itself, then press that button as a shopper would.
+export async function afterChoice(ctx, target, changed) {
+  const soon = await ctx.waitFor(changed, 3000);
+  if (soon) return soon;
+  const apply = (await target.evaluateHandle((e) => {
+    const box = e.closest('dialog, [role="dialog"], form');
+    return box && [...box.querySelectorAll('button, input[type="submit"], [role="button"]')].find((b) => window.__dj.laid(b) && !b.disabled && /^(show|apply|view|see|done|update)\b/i.test((b.value || b.textContent || "").trim()));
+  })).asElement();
+  if (apply) await ctx.click(apply);
+  return ctx.waitFor(changed, apply ? 8000 : 5000);
 }
 
 async function collectionJourney(ctx) {
@@ -765,7 +792,7 @@ async function collectionJourney(ctx) {
     const name = await h.evaluate((e) => `${e.name || ""}=${e.value || e.textContent.trim()}`.slice(0, 60));
     const url = page.url();
     await ctx.click(target);
-    const changed = await ctx.waitFor(async () => page.url() !== url || (await page.evaluate((s) => window.__dj.products().join() !== s, start.join())), 8000);
+    const changed = await afterChoice(ctx, target, async () => page.url() !== url || (await page.evaluate((s) => window.__dj.products().join() !== s, start.join())));
     await page.waitForNetworkIdle({ idleTime: 800, timeout: 8000 }).catch(() => {});
     const now = await page.evaluate(() => window.__dj.products());
     if (!changed) return { status: "fail", detail: `${name} was picked and neither the address nor the products changed` };
@@ -788,25 +815,25 @@ async function collectionJourney(ctx) {
     });
     const pick = ["price-descending", "price-ascending", "title-ascending", "created-descending"].find((v) => v !== values.current && (values.all.includes(v) || kind === "link")) || values.all.find((v) => v !== values.current);
     const url = page.url();
-    let how = kind;
+    let how = kind, chosen = h;
     if (kind === "select") {
       if (await h.evaluate((e) => window.__dj.laid(e))) await h.select(pick); else { await h.select(pick); how = "select (hidden, set directly)"; }
     } else if (kind === "link") {
       const link = await ctx.css(`a[href*="sort_by=${pick}"]`) || await ctx.css(`a[href*="sort_by=${pick}"]`, "any") || h;
       const t = await reveal(ctx, link); if (!t) return { status: "fail", detail: "the sort links could not be opened on screen" };
-      await ctx.click(t);
+      await ctx.click(chosen = t);
     } else if (kind === "option") {
       const opt = await ctx.css(`[data-value="${pick}"]`) || await ctx.css(`[data-value="${pick}"]`, "any");
       const t = opt && await reveal(ctx, opt);
       if (!t) return { status: "fail", detail: "the sort options could not be opened on screen" };
-      await ctx.click(t);
+      await ctx.click(chosen = t);
     } else {
       const radio = await ctx.css(`input[name="sort_by"][value="${pick}"]`) || await ctx.css(`input[name="sort_by"][value="${pick}"]`, "any");
       const t = radio && await reveal(ctx, radio);
       if (!t) return { status: "fail", detail: "the sort options could not be opened on screen" };
-      await ctx.click(t);
+      await ctx.click(chosen = t);
     }
-    const changed = await ctx.waitFor(async () => /sort_by=/.test(page.url()) && page.url() !== url ? "url" : (await page.evaluate((s) => window.__dj.products()[0] !== s, start[0])) ? "order" : null, 8000);
+    const changed = await afterChoice(ctx, chosen, async () => /sort_by=/.test(page.url()) && page.url() !== url ? "url" : (await page.evaluate((s) => window.__dj.products()[0] !== s, start[0])) ? "order" : null);
     await page.waitForNetworkIdle({ idleTime: 800, timeout: 8000 }).catch(() => {});
     return changed ? { status: "pass", detail: `${pick} (${how})` } : { status: "fail", detail: `${pick} was chosen and neither the address nor the first product changed` };
   });
@@ -829,13 +856,14 @@ async function collectionJourney(ctx) {
 }
 
 // Pick the option values of a variant on the page: radios or swatches by value, else a select.
-async function chooseVariant(ctx, from, to, optionNames) {
+export async function chooseVariant(ctx, from, to, optionNames) {
   const { page } = ctx;
   const done = [];
   for (let i = 0; i < 3; i++) {
     const v = [to.option1, to.option2, to.option3][i];
-    if (v == null || v === [from.option1, from.option2, from.option3][i]) continue;
-    const h = await page.evaluateHandle((v, optName) => {
+    if (v == null) continue;
+    const same = v === [from.option1, from.option2, from.option3][i];
+    const h = await page.evaluateHandle((v, optName, same) => {
       const m = window.__dj.main();
       const scope = [...m.querySelectorAll("variant-picker, variant-selects, [class*=variant-picker i], [class*=variant i], form[action*='/cart/add'], product-form, [class*=product-form i]")];
       // the picker's own box first, then the whole product area (radios tied to the form by form= sit outside it)
@@ -843,13 +871,16 @@ async function chooseVariant(ctx, from, to, optionNames) {
       const inRoot = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
       const radios = inRoot('input[type="radio"]').filter((r) => r.value === v || r.dataset.value === v || r.dataset.optionValue === v);
       const radio = radios.find((r) => (r.closest("fieldset")?.textContent || r.name || "").toLowerCase().includes(String(optName).toLowerCase())) || radios[0];
+      // nothing to change for this option, unless the page leaves it for the shopper to choose (no colour ticked yet)
+      if (same && !(radio && radio.name && ![...document.getElementsByName(radio.name)].some((r) => r.checked && r.form === radio.form))) return { kind: "same" };
       if (radio) return { el: radio, kind: "radio" };
       const sel = inRoot("select").find((s) => [...s.options].some((o) => o.value === v || o.textContent.trim() === v));
       if (sel) return { el: sel, kind: "select", value: [...sel.options].find((o) => o.value === v || o.textContent.trim() === v).value };
       const sw = inRoot("button, label, [role=radio], [data-value]").find((b) => (b.dataset.value === v || b.textContent.trim() === v) && window.__dj.laid(b));
       return sw ? { el: sw, kind: "swatch" } : null;
-    }, v, optionNames[i] || "");
+    }, v, optionNames[i] || "", same);
     const kind = await h.evaluate((x) => x?.kind || null);
+    if (kind === "same") continue;
     if (!kind) return { ok: false, detail: `no picker for "${v}"` };
     const el = (await h.getProperty("el")).asElement();
     if (kind === "select") await el.select(await h.evaluate((x) => x.value));
@@ -898,6 +929,8 @@ async function productJourney(ctx) {
     const okUrl = await ctx.waitFor(() => page.evaluate((id) => new URLSearchParams(location.search).get("variant") === String(id) || null, pick.to.id), 5000);
     const priceText = async () => { const h = await ctx.find("price", { root: await page.evaluateHandle(() => window.__dj.main()), mode: "laid", text: null }); return h ? h.evaluate((e) => e.innerText) : ""; };
     const okPrice = await ctx.waitFor(async () => moneyMatches(await priceText(), want.price) || null, 4000);
+    // the price can be the same on both, so the form may still be on its way
+    await ctx.waitFor(async () => String(await shownId()) === String(pick.to.id) || null, 4000);
     const idNow = await shownId();
     const problems = [];
     if (!okUrl) problems.push(`the address has variant=${new URL(page.url()).searchParams.get("variant") || "nothing"}, not ${pick.to.id}`);

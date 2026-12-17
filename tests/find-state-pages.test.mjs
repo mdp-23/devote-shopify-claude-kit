@@ -14,6 +14,7 @@ test("a refused catalogue is reported, the fixed pages still come back, and noth
     store: "example.myshopify.com", file,
     run: () => { throw new Error("no store auth"); },
     fetchJson: async () => ({ miss: "the store answered HTTP 429" }),
+    login: async () => ({ kind: "classic" }),
   });
   assert.equal(problems.length, 1);
   assert.match(problems[0], /Admin API could not be read \(no store auth\).*429/);
@@ -29,4 +30,19 @@ test("a state pages file from a refused look counts as incomplete", () => {
   assert.equal(stateIncomplete({ file }), true);
   writeFileSync(file, JSON.stringify({ pages: [] }));
   assert.equal(stateIncomplete({ file }), false);
+});
+
+// Shopify's hosted login page is not the theme's: checking it failed a deploy on Shopify's own frame.
+test("the login page is listed only when the theme draws it", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "cat-")), "catalogue.json");
+  const paths = async (kind) => (await findStatePages("www.example.com", {
+    store: "example.myshopify.com", file,
+    run: () => { throw new Error("no store auth"); },
+    fetchJson: async () => ({ miss: "HTTP 429" }),
+    login: async () => ({ kind }),
+  })).pages.map((p) => p.path);
+  assert.ok(!(await paths("new")).includes("/account/login"));
+  assert.ok((await paths("new")).includes("/cart"));
+  assert.ok((await paths("classic")).includes("/account/login"));
+  assert.ok((await paths("error")).includes("/account/login"));
 });

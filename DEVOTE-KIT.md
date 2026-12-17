@@ -72,8 +72,8 @@ deploy when someone else is on the same theme.
 
 `npm run deploy` refuses to push until the code review and security review are stamped (below)
 and `npm run qa` passes. After pushing to the preview theme it runs `npm run carryover`, `npm run forms`, `npm run seo`,
-`npm run a11y`, `npm run widths`, `npm run visual` and `npm run speed` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
-deploy that exits 0 has passed all ten. The domain comes from `--domain` in package.json's
+`npm run a11y`, `npm run widths`, `npm run browsers`, `npm run visual`, `npm run live`, `npm run speed`, `npm run journeys` and `npm run use` on `https://<domain>/?preview_theme_id=<id>` and exits 1 if any fails, so a
+deploy that exits 0 has passed every one. The domain comes from `--domain` in package.json's
 deploy script. `--skip-walks` skips the walks while iterating and says so; the deploy before
 a handover is always a full one. With no `--domain`, deploy stops before pushing, so nothing
 goes up without those checks. `npm run qa` fails (`scripts/qa/deploy-target.mjs`) and every
@@ -160,8 +160,8 @@ out the pages itself (`scripts/scoped-change.mjs`):
    so a wrong entry, or one left stale after the page was reassigned in the admin, takes the full
    run. So does a catalogue that cannot say: no `shopify store auth` (pages need `read_content`), a
    handle it does not have, or a blog, article or metaobject page, whose templates it does not read.
-3. **Which walks.** Accessibility, visual and live comparison on those pages, widths and the
-   browsers on one page per template, and SEO on those that are in `design/seo-pages.json`.
+3. **Which walks.** Accessibility, visual and live comparison on those pages, widths, the
+   browsers and using the site on one page per template, and SEO on those that are in `design/seo-pages.json`.
    Journeys whenever a page is a product, collection, cart or search page, or the change touches a
    product form, variant, cart, search or menu. Forms when a form changed: the forms walk then reads
    the homepage and every page in the live sitemap, not only the scoped pages, and deploy says so.
@@ -402,6 +402,7 @@ npm run seo                           # on-page SEO on the preview, one page per
 npm run a11y                          # WCAG 2.2 AA (axe-core) on the preview, phone and desktop, before every handover
 npm run widths                        # buttons, chevrons, header, photo gaps, text overlaps and cut-off text, sideways scroll, picture-only banners and cut-off buttons at 32 screen sizes (real phone and iPad heights), 320px to 2560px
 npm run browsers                      # Safari's engine (desktop, iPhone, iPad), Firefox (1440px, 390px) and an Android phone, each against Chrome
+npm run use                           # opens and uses the site like a QA tester, in Chrome and Safari: menus, search, carousels, cart drawer, express buttons, videos, sorting
 npm run visual                        # every page at four widths against the last approved screenshots
 npm run live                          # the preview against the live site: text, sections and type styles at 390px and 1440px
 npm run journeys                      # menus, phone drawer, search, filters, variants, cart and checkout clicked through, live vs preview
@@ -590,9 +591,18 @@ Judged on Core Web Vitals whether or not anybody asked. Before a PR:
   full size image scaled in CSS is the usual bad LCP.
 - No new render blocking script, no jQuery, no library for one animation.
 - **Mobile performance must score above 80.** `npm run speed` runs Lighthouse on the
-  preview against live, median of three runs, and exits 1 at 80 or below, or when the
-  preview is slower than live. Numbers go in the PR or the handover message. Worse numbers
-  are the report, and the work is not finished.
+  preview against live, median of five runs each taken in turns, and exits 1 at 80 or below, or when
+  the preview is slower than live by more than the same code differs from itself (`SCORE_MARGIN` and
+  `LCP_MARGIN` in `scripts/qa/speed-walk.mjs`). A page that looks slower is measured three
+  times as often before it fails, and fails only when the runs rank worse than chance explains and a second, separate set repeats it.
+  Up to 3 points or 0.3 s slower passes. Numbers go in the PR or the handover message. Worse
+  numbers are the report, and the work is not finished.
+- **Live and the preview are opened the same way.** A preview address costs a redirect, and Shopify's
+  early hints name the live theme's files on every page, previews included, so a preview used to lose
+  to live with the same code on both. The check opens the preview on the clean address with Shopify's
+  own preview cookies and turns early hints off for both (the cache is off
+  in the page, since Chrome has no switch for it). That downloads some files twice, so a page at 80 or
+  below is measured again with ordinary page loads before it fails the benchmark.
 - **PageSpeed Insights cannot test a preview theme.** It drops `preview_theme_id` and
   quietly tests the live site. Use `npm run speed`, with the preview on the store's real
   domain (`https://<domain>/?preview_theme_id=<id>`): the myshopify.com address adds a
@@ -697,6 +707,10 @@ product title, an empty collection, search with no results, the 404 page, the ca
 page. `npm run pages` finds those from the live store (two public requests) and writes
 `design/state-pages.json`, each entry with why it is there. Deploy runs it when the file is missing
 or a month old. Commit it, and swap in a better example by hand when you know one.
+
+Pick the search page's words so its results fit on one page (under about 20). A store whose results
+load more as you scroll draws a different length of page each time, and the browsers walk then
+reports boxes that moved when nothing did.
 
 The visual, widths, accessibility and live comparison walks open every page in both files. The
 404 page is meant to return 404; every other page under 400. The speed walk measures the homepage,
@@ -884,6 +898,58 @@ Each of these reached a client review once. They are here so they reach nobody e
   eleven real phones and four iPads at their page height. On one build a homepage slide looked
   fine at 390x900 and lost its button on the account manager's iPhone, and every walk had passed.
   Test by hand at these sizes too, never by dragging a desktop window narrow.
+- **A page at rest hides half its faults.** On one rebuild a QA tester logged 14 findings after every
+  walk had passed. Nearly all needed a click, an in-between width or an older Safari, and some were
+  on live too, so comparing with live could not see them. `npm run use` does what the tester did, on
+  the preview itself, in Chrome, in Safari's engine, and in Safari's engine with the stylesheet
+  feature Safari 16.3 and older lack taken away:
+
+  ```bash
+  PREVIEW_URL='https://<domain>/?preview_theme_id=<id>' npm run use
+  ```
+
+  It fails a header whose font or colour changes between 760px and 1440px, a menu that opens as loose
+  text over the page, a header icon or express checkout button that is blank, search results that are
+  empty boxes, arrows that are covered, move nothing or, clicked the moment they show on a slow
+  connection, submit the search form, a cart drawer that squeezes the page or nudges it sideways as the scrollbar
+  goes (Chrome runs with its scrollbar showing for this), a field and button out of
+  line, a dropdown left with the browser's own control, a hover underline older Safaris never draw, a
+  video that needs two clicks in Safari, a sort that reloads or jumps the page or whose
+  list is cut off on a phone, and a sort button whose
+  longer label is cut off on a phone. Pictures and the full list go to `parity/use/`.
+
+  It opens the pages in `design/seo-pages.json` plus one page for every alternate template in
+  `templates/`: the sort that jumped was on a collection template no page list named. It puts one
+  product in its own cart and empties it again, and never submits a form or opens checkout. A check
+  that is right to differ on a brand goes in `design/use.json` with its reason:
+  `{ "allow": [{ "check": "sort", "page": "/collections/x", "why": "..." }] }`. `USE_PAGES` and
+  `USE_ENGINES` (`chrome`, `webkit`, `safari-16`) narrow a run. Real Safari, a video's sound and the
+  checkout page itself are outside it, so a person still opens those once before a launch. After any
+  change to the walk run `tests/use-walk-browsers.test.mjs` (its first lines say how): a local shop
+  with every one of these faults must fail on each, and the same shop fixed must pass.
+- **The login page may be Shopify's.** With new customer accounts `/account/login` lands on
+  shopify.com, and a walk that measured it failed a deploy on a frame the theme cannot change.
+  `npm run pages` lists the login page only when the theme draws it.
+- **Give the walks the store's own testing signature, or Shopify turns them away.** Shopify's bot
+  protection answers an automated browser with 429 and "Just a moment...", however slowly it goes: on
+  one rebuild it stopped three full deploys in an afternoon. Never try to get past that check (no
+  disguised browser, no borrowed cookie). Shopify's own answer is in the admin: Online Store >
+  Preferences > Crawler access > Create signature, for the store's real domain, 90 days. A person does
+  it, because it is an access key. Put the two values in `.crawler-signature` in the repo root
+  (gitignored; never commit, paste in a chat or put in a report):
+
+  ```
+  Signature-Input: <as copied>
+  Signature: <as copied>
+  ```
+
+  Every walk except speed then sends it, to the domain in package.json's deploy script only. It cannot be
+  renewed: when it runs out the walks say so, and a person makes a new one.
+- **Account, chat and Shop Pay vanish on an older Mac.** Shopify's own components build a style sheet
+  in script, which Safari 16.3 and older cannot do. When `npm run use` fails only for "Safari 16.3
+  and older", copy `scripts/qa/old-safari-stylesheets.liquid.txt` to
+  `snippets/old-safari-stylesheets.liquid` and render it in `layout/theme.liquid` above
+  `content_for_header`. Newer browsers leave it on its first line.
 - **A banner's words and buttons are live text, never drawn into the picture.** On the same build
   the phone slide was one JPG with the offer, three gift tiles and the Shop button drawn in. Each
   phone crops the picture differently, the slide's fade and dots sit over its bottom, and the

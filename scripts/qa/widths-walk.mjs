@@ -57,6 +57,8 @@ export function wrappedButtons(selector) {
     if (!b.getClientRects().length || !b.textContent.trim()) return false;
     const cs = getComputedStyle(b);
     if (cs.visibility === "hidden" || cs.display === "none") return false;
+    // an accordion question is a sentence that opens an answer, not a label: it may take two lines
+    if (b.hasAttribute("aria-expanded") && !b.closest("header, nav") && b.textContent.trim().split(/\s+/).length >= 4 && cs.textAlign !== "center") return b.scrollWidth > b.clientWidth + 1;
     // a skip link or screen-reader label hidden with clip (shown only on keyboard focus) is not seen
     if (/rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)/.test(cs.clip) || /inset\(50%\)/.test(cs.clipPath)) return false;
     // Only text a sighted visitor sees: a screen-reader label clipped to 1px wraps by design.
@@ -278,6 +280,12 @@ export function textBoxes(okSelectors) {
   const st = document.createElement("style");
   st.textContent = "* { content-visibility: visible !important; }";
   document.head.appendChild(st);
+  // A bar stuck to the bottom of the screen with a solid background (a bundle total, a sticky add to
+  // cart) covers whatever is scrolled behind it, so it is read where it sits on the page, not where
+  // it floats. A see-through one stays put: text showing through it is a fault.
+  const solid = (cs) => { const m = /^rgba?\(([^)]+)\)$/.exec(cs.backgroundColor); if (!m) return false; const v = m[1].split(/[\s,/]+/).filter(Boolean); return v.length < 4 || parseFloat(v[3]) >= 0.9; };
+  const bars = [...document.querySelectorAll("body *")].filter((e) => { const cs = getComputedStyle(e); return cs.position === "sticky" && cs.bottom !== "auto" && solid(cs); }).map((e) => [e, e.getAttribute("style")]);
+  for (const [e] of bars) { e.style.setProperty("position", "relative", "important"); e.style.setProperty("inset", "auto", "important"); }
   const vis = new Map();
   const seen = (e) => {
     if (vis.has(e)) return vis.get(e);
@@ -349,6 +357,7 @@ export function textBoxes(okSelectors) {
     pictures.push({ i: pics.length, r: [r[0] + scrollX, r[1] + scrollY, r[2] + scrollX, r[3] + scrollY].map(Math.round), s: (name || "(no name)").slice(0, 50) });
     pics.push(p);
   }
+  for (const [e, was] of bars) if (was === null) e.removeAttribute("style"); else e.setAttribute("style", was);
   window.__qaText = els; window.__qaPics = pics;
   return { texts, pictures };
 }

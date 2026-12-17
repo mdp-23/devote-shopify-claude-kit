@@ -17,12 +17,15 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOW, loadSignature, signPage, signatureFor } from "./crawler-signature.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const THROTTLE_FILE = join(ROOT, "parity", ".shopify-throttled");
 export const CATALOGUE_THROTTLE_FILE = join(ROOT, "parity", ".shopify-catalogue-throttled");
 export const THROTTLE_MINUTES = 30;
-export const THROTTLED_MESSAGE = "Shopify is limiting requests from this computer; wait 30 minutes and run again";
+// The store's own testing signature, when it has one. Shopify challenges an automated browser without it.
+const SIGNATURE = loadSignature(ROOT);
+export const THROTTLED_MESSAGE = "Shopify is limiting requests from this computer; wait 30 minutes and run again" + (SIGNATURE?.headers ? "" : `, or ${SIGNATURE?.problem || HOW}`);
 export const CATALOGUE_THROTTLED_MESSAGE = "Shopify is limiting this computer's product data reads (products.json); pages still load. Wait 30 minutes and run again";
 
 /**
@@ -100,6 +103,7 @@ export function showsBotCheck({ title = "", text = "", html = "" } = {}) {
 /** page.goto, paced, noting a 429 or bot check. Returns what page.goto returns, or { error }. */
 export async function pacedGoto(page, url, opts) {
   await pace(url);
+  await signPage(page, SIGNATURE);
   const res = await page.goto(url, opts);
   const status = res?.status?.();
   let title = "";
@@ -111,7 +115,8 @@ export async function pacedGoto(page, url, opts) {
 /** fetch, paced, noting a 429. A 429 on product data limits product data reads only. */
 export async function pacedFetch(url, opts) {
   await pace(String(url));
-  const r = await fetch(url, opts);
+  const sign = signatureFor(url, SIGNATURE);
+  const r = await fetch(url, Object.keys(sign).length ? { ...opts, headers: { ...Object.fromEntries(new Headers(opts?.headers)), ...sign } } : opts);
   if (r.status === 429) { noteThrottle(url, "429"); throw new Throttled(isCatalogue(url)); }
   return r;
 }

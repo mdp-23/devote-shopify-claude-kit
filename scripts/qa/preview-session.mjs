@@ -160,6 +160,26 @@ export function mergeCookies(...headers) {
 }
 
 /**
+ * The cookies that make the store's clean address serve the preview theme, so a page can be opened as a
+ * shopper would, with no preview redirect. Proved before it is trusted: Shopify names the theme it served
+ * in the Server-Timing header, and anything but the preview's id gives null (use the preview address).
+ * @returns {Promise<string|null>} the Cookie header, with `cookie` (the storefront password) kept in it
+ */
+export async function previewCookie(previewUrl, cookie = "") {
+  if (!URL.canParse(previewUrl)) return null;
+  const u = new URL(previewUrl), id = u.searchParams.get("preview_theme_id");
+  if (!id) return null;
+  const ua = { "user-agent": "Mozilla/5.0 (Devote deploy)" };
+  const get = async (url, c) => { const r = await fetch(url, { redirect: "manual", headers: { ...ua, ...(c ? { cookie: c } : {}) } }); await r.arrayBuffer?.().catch(() => {}); return r; };
+  try {
+    const jar = mergeCookies(cookie, cookiesFrom((await get(u.toString(), cookie)).headers.getSetCookie?.() || []));
+    u.searchParams.delete("preview_theme_id");
+    const served = ((await get(u.toString(), jar)).headers.get("server-timing") || "").match(/theme;desc="?(\d+)/)?.[1];
+    return served === id ? jar : null;
+  } catch { return null; }
+}
+
+/**
  * Where the walks go. servesShopify is the answer from servesShopify(domain).
  *   on Shopify, or unknown: the preview on the real domain, as before
  *   not on Shopify yet:     the preview on the myshopify.com address, which needs the password;

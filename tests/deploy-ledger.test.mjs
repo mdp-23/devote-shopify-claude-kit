@@ -90,7 +90,7 @@ function setup() {
   writeFileSync(join(bin, "shopify.cmd"), `@"${process.execPath}" "%~dp0node_modules\\@shopify\\cli\\bin\\run.js" %*\r\n`);
   writeFileSync(walks, ""); writeFileSync(pulls, "");
   const env = { ...process.env, FAKE_THEME: theme, FAKE_LIVE: live, FAKE_PULLS: pulls, WALK_LOG: walks, PATH: bin + delimiter + (process.env.PATH ?? process.env.Path ?? "") };
-  for (const k of ["Path", "SKIP_QA", "NODE_TEST_CONTEXT", "STOREFRONT_PASSWORD", "RUNS", "SEO_PAGES", "A11Y_PAGES", "WIDTH_PAGES", "BUTTON_PAGES", "BROWSERS_PAGES", "BROWSERS_ENGINES", "VISUAL_PAGES", "LIVE_PAGES", "SPEED_PAGES", "FORMS_PAGES"]) delete env[k];
+  for (const k of ["Path", "SKIP_QA", "NODE_TEST_CONTEXT", "STOREFRONT_PASSWORD", "RUNS", "SEO_PAGES", "A11Y_PAGES", "WIDTH_PAGES", "BUTTON_PAGES", "BROWSERS_PAGES", "BROWSERS_ENGINES", "USE_PAGES", "USE_ENGINES", "VISUAL_PAGES", "LIVE_PAGES", "SPEED_PAGES", "FORMS_PAGES"]) delete env[k];
   put(live, THEME);
   put(theme, THEME);
   put(repo, {
@@ -130,7 +130,7 @@ test("a full deploy records every page that passed; the next skips them, says so
     const again = deploy();
     assert.equal(again.status, 0, again.stdout + again.stderr);
     for (const w of PAGE_WALKS) assert.equal(ran(w), undefined, `${w} did not run`);
-    for (const w of ["carryover-walk", "forms-walk", "journeys-walk"]) assert.ok(ran(w), `${w} is never skipped`);
+    for (const w of ["carryover-walk", "forms-walk", "use-walk", "journeys-walk"]) assert.ok(ran(w), `${w} is never skipped`);
     assert.match(again.stdout, /accessibility: SKIPPED on every page/);
     assert.match(again.stdout, /\/products\/tee\s+SKIPPED \(unchanged since accessibility pass on \d{4}-\d{2}-\d{2}, theme 2\)/);
     assert.doesNotMatch(again.stdout, /all passed/);
@@ -219,19 +219,20 @@ test("changed pictures waiting for a person keep their page in the visual walk u
 });
 
 // A store open to logged-in customers only: every page walk exits 3 (scripts/qa/login-only.mjs).
-const LOGIN_ONLY = Object.fromEntries(PAGE_WALKS.map((w) => [`FAIL_${w.replace(/-/g, "_").toUpperCase()}`, "3"]));
+const GUEST_WALKS = [...PAGE_WALKS, "use-walk"];
+const LOGIN_ONLY = Object.fromEntries(GUEST_WALKS.map((w) => [`FAIL_${w.replace(/-/g, "_").toUpperCase()}`, "3"]));
 
 test("walks that find the store login-only are NOT CHECKED, never passed, recorded nowhere, and do not fail the deploy", () => {
   const { dir, repo, deploy, pass, ledger } = setup();
   try {
     const r = deploy(LOGIN_ONLY);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /NOT CHECKED: SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /NOT CHECKED: SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, speed and using the site, because the store is login-only/);
     assert.match(r.stdout, /QA, code review, security review, carry-over, forms and journeys all passed\./);
     assert.doesNotMatch(r.stdout, /(SEO|accessibility|speed)[^\n]*all passed/);
     assert.doesNotMatch(r.stdout, /Not ready to hand over/);
     assert.ok(pass().notRun.includes("accessibility (the store is login-only)"), JSON.stringify(pass().notRun));
-    assert.equal(pass().notRun.filter((n) => /login-only/.test(n)).length, PAGE_WALKS.length);
+    assert.equal(pass().notRun.filter((n) => /login-only/.test(n)).length, GUEST_WALKS.length);
     assert.ok(!existsSync(join(repo, "design", "check-ledger.json")) || !ledger().passes?.["a11y-walk"], "a walk that could not check records no pass");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -263,7 +264,7 @@ test("forms and carry-over that find the store login-only are NOT CHECKED with t
   try {
     const r = deploy({ ...LOGIN_ONLY, FAIL_CARRYOVER_WALK: "3", FAIL_FORMS_WALK: "3" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /NOT CHECKED: carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison and speed, because the store is login-only/);
+    assert.match(r.stdout, /NOT CHECKED: carry-over, forms, SEO, accessibility, widths, Safari, Firefox and phones, visual, live comparison, speed and using the site, because the store is login-only/);
     assert.match(r.stdout, /QA, code review, security review and journeys all passed\./);
     assert.doesNotMatch(r.stdout, /Not ready to hand over/);
     for (const w of ["carry-over", "forms"]) assert.ok(pass().notRun.includes(`${w} (the store is login-only)`), JSON.stringify(pass().notRun));

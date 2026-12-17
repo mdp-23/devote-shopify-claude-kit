@@ -85,6 +85,9 @@ for f in "$KIT"/tests/*.test.mjs; do
     *) cp "$f" "tests/$(basename "$f")" ;;
   esac
 done
+# a snippet for brands that fail npm run use on old Macs; the brand copies it into snippets/ itself.
+# Named .txt so shopify theme check does not read it as theme code.
+cp "$KIT/scripts/qa/old-safari-stylesheets.liquid.txt" scripts/qa/
 # the pretend stores some tests start (customers.test.mjs logs in to one)
 [ -d "$KIT/tests/fixtures" ] && mkdir -p tests/fixtures && cp -R "$KIT/tests/fixtures/." tests/fixtures/
 [ -f design/seo-pages.json ] || cp "$KIT/seo-pages.json.example" design/seo-pages.json
@@ -227,6 +230,8 @@ ensure_lines .gitignore '.release-approval.json'
 ensure_lines .gitignore '.qa-pass.json'
 # A store that has not launched: the storefront password the walks use to open the myshopify.com preview.
 ensure_lines .gitignore '.storefront-password'
+# The store's crawler access signature, which the walks send so Shopify knows they are its own testing.
+ensure_lines .gitignore '.crawler-signature'
 ensure_lines .shopifyignore '.theme-incoming/' 'node_modules/' 'parity/' 'design/' 'scripts/'
 
 # -------------------------------------------------------------------- plugin

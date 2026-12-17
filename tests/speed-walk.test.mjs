@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileSizes, sideSizes, compareKb, kbNote, totalKb } from "../scripts/qa/speed-walk.mjs";
+import { fileSizes, sideSizes, compareKb, kbNote, totalKb, slower, surelySlower, rankZ, oneMore, themeFolder, hintedFiles, SCORE_MARGIN, LCP_MARGIN } from "../scripts/qa/speed-walk.mjs";
+import { previewCookie } from "../scripts/qa/preview-session.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "speed");
 const report = (name) => JSON.parse(readFileSync(join(FIX, name), "utf8"));
@@ -86,4 +87,63 @@ test("only a theme's assets folder loses its id", () => {
   r.audits["network-requests"].details.items.push({ url: "https://shop.example/pages/t/5/x", statusCode: 200, transferSize: 10, resourceSize: 10 });
   assert.ok(fileSizes(r).has("/pages/t/5/x"));
   assert.ok(fileSizes(r).has("/cdn/shop/t/_/assets/app.js"));
+});
+
+test("slower: the difference the same code has from itself is not a fail, more than that is", () => {
+  const live = { score: 84, lcp: 4.2 };
+  assert.equal(slower(live, { score: 83, lcp: 4.3 }), false);
+  assert.equal(slower(live, { score: 84 - SCORE_MARGIN, lcp: 4.2 + LCP_MARGIN }), false);
+  assert.equal(slower(live, { score: 84 - SCORE_MARGIN - 1, lcp: 4.2 }), true);
+  assert.equal(slower(live, { score: 84, lcp: 4.2 + LCP_MARGIN + 0.1 }), true);
+});
+
+test("a page fails only when its runs rank slower than chance explains", () => {
+  const runs = (scores, lcp = 3) => scores.map((score) => ({ score, lcp }));
+  const live = [79, 82, 83, 85, 87, 88, 90, 94, 95];
+  // same spread, median 4 lower: luck
+  assert.equal(surelySlower(runs(live), runs([78, 80, 82, 83, 83, 89, 91, 94, 96])), false);
+  // the whole set 8 lower: slower
+  assert.equal(surelySlower(runs(live), runs(live.map((s) => s - 8))), true);
+  // sure, but inside the margin
+  assert.equal(surelySlower(runs(Array(9).fill(99)), runs(Array(9).fill(97))), false);
+  // LCP alone
+  const lcp = (ms) => ms.map((l) => ({ score: 99, lcp: l }));
+  assert.equal(surelySlower(lcp([0.8, 0.8, 0.9]), lcp([1.5, 1.6, 1.6])), true);
+  assert.equal(rankZ([1, 2, 3], [1, 2, 3]), 0);
+});
+
+test("a page is measured once, or three times as often when it looks slower, never until it looks good", () => {
+  const count = (looksSlower) => { let i = 0; while (oneMore(i, 5, () => looksSlower(i))) i++; return i; };
+  assert.equal(count(() => false), 5);
+  assert.equal(count(() => true), 15);
+  assert.equal(count((i) => i === 5), 15); // a better figure at 10 does not stop it
+});
+
+test("the theme folder a run loaded is the one most of its files came from", () => {
+  const items = (...urls) => ({ audits: { "network-requests": { details: { items: urls.map((url) => ({ url })) } } } });
+  assert.equal(themeFolder(items("https://a.example/cdn/shop/t/68/assets/a.css", "https://a.example/cdn/shop/t/68/assets/b.js", "https://a.example/cdn/shop/t/66/assets/old.png")), "68");
+  assert.equal(themeFolder(items("https://a.example/")), "");
+});
+
+test("a theme style sheet that read 0 bytes marks a page that got early hints", () => {
+  const r = (...items) => ({ audits: { "network-requests": { details: { items } } } });
+  assert.equal(hintedFiles(r({ url: "https://a.example/cdn/shop/t/6/assets/a.css?v=1", transferSize: 0 }, { url: "https://a.example/cdn/shop/t/6/assets/b.css", transferSize: 90 })), 1);
+  assert.equal(hintedFiles(r({ url: "https://a.example/cdn/wallets/latest/c.css", transferSize: 0 })), 0);
+});
+
+test("the preview's cookies are used only when Shopify says it served the preview theme", async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const store = (served) => async (url, { headers }) => new Response("", url.includes("preview_theme_id")
+    ? { status: 302, headers: { "set-cookie": "_preview=abc; path=/; secure" } }
+    : { status: 200, headers: { "server-timing": `db;dur=1, theme;desc="${/_preview=abc/.test(headers.cookie || "") ? served : 1}", pageType;desc="index"` } });
+  globalThis.fetch = store(2);
+  assert.equal(await previewCookie("https://shop.example/?preview_theme_id=2&pb=0"), "_preview=abc");
+  assert.equal(await previewCookie("https://shop.example/?preview_theme_id=2", "key=1"), "key=1; _preview=abc");
+  globalThis.fetch = store(1);
+  assert.equal(await previewCookie("https://shop.example/?preview_theme_id=2"), null);
+  assert.equal(await previewCookie("https://shop.example/"), null);
+  assert.equal(await previewCookie("shop.example/?preview_theme_id=2"), null);
+  globalThis.fetch = async () => { throw new Error("offline"); };
+  assert.equal(await previewCookie("https://shop.example/?preview_theme_id=2"), null);
 });
