@@ -24,7 +24,8 @@
 //                                    # push only these editor files of yours (parallel page builds);
 //                                    # --json and --page can also be repeated, and every copy counts
 // Runs one at a time: a second deploy waits for the first (lock in .deploy.lock), so two
-// people or agents deploying together never interleave a pull, a baseline and a push.
+// people or agents deploying together never interleave a pull, a baseline and a push. A lock left by a
+// run that was killed is cleared (scripts/deploy-lock.mjs).
 //
 // Editor-owned files: templates/**/*.json, config/settings_data.json, sections/*.json (the
 // header and footer groups) and locales/*.json (Edit default theme content). Every deploy first pulls them from the target theme and compares
@@ -46,7 +47,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviewLink } from "./approval.mjs";
-import { execCli, flag, flagList, flagValues, slashes, slashKeys, sleepSync } from "./platform.mjs";
+import { execCli, flag, flagList, flagValues, slashes, slashKeys } from "./platform.mjs";
+import { takeLock } from "./deploy-lock.mjs";
 import { checkStore } from "./dev-store.mjs";
 import { servesShopify, unlock as unlockStorefront, walkTarget } from "./qa/preview-session.mjs";
 import { codeHash, reviewStatus } from "./review-stamp.mjs";
@@ -94,14 +96,8 @@ const INCOMING = join(ROOT, ".theme-incoming");
 
 // one deploy at a time
 const LOCK = join(ROOT, ".deploy.lock");
-for (let waited = 0; ; waited += 2) {
-  try { mkdirSync(LOCK); break; } catch {
-    if (waited === 0) console.log("Another deploy is running. Waiting for it to finish...");
-    if (waited > 900) { console.log(`Still locked after 15 minutes. If no deploy is running, remove ${LOCK}.`); process.exit(1); }
-    sleepSync(2000);
-  }
-}
-const unlock = () => { try { rmSync(LOCK, { recursive: true, force: true }); } catch {} };
+const unlock = takeLock(LOCK, { waiting: "Another deploy is running. Waiting for it to finish..." });
+if (!unlock) process.exit(1);
 process.on("exit", unlock);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 // locales too: the theme editor's "Edit default theme content" writes locales/*.json
