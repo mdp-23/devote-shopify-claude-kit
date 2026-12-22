@@ -4,11 +4,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSignature, parseSignature, signPage, signatureFor, signatureReference, signedHost } from "../scripts/qa/crawler-signature.mjs";
+import { loadSignature, parseSignature, signPage, signatureFor, signedHost } from "../scripts/qa/crawler-signature.mjs";
 
 const now = Date.UTC(2026, 11, 15), soon = now / 1000 + 86400;
 const FILE = `Signature-Input: sig1=("@authority" "signature-agent");keyid="k";expires=${soon}\nSignature: sig1=:abc=:\nSignature-Agent: "https://shopify.com"\n`;
@@ -92,37 +92,51 @@ test("a puppeteer page signs its requests, with and without the walk's own inter
   }
 });
 
-test("with no file, the signature comes from the 1Password note the repo names, and is kept for next time", () => {
+test("with no file, the signature comes from the store's 1Password note, found by name, and is kept for next time", () => {
   const root = mkdtempSync(join(tmpdir(), "sig-op-"));
-  writeFileSync(join(root, "package.json"), PKG);
   const asked = [];
-  const vault = (text) => (ref) => (asked.push(ref), typeof text === "string" ? { text } : text);
-  // no reference: 1Password is never asked
-  assert.equal(loadSignature(root, now, vault(FILE)), null);
+  const vault = (answer) => (title) => (asked.push(title), answer);
+  // no --domain: 1Password is never asked
+  assert.equal(loadSignature(root, now, vault({ text: FILE })), null);
   assert.deepEqual(asked, []);
-  writeFileSync(join(root, ".crawler-signature.1password"), "# the store's signature\nop://Acme/Crawler signature/notesPlain\n");
-  assert.equal(signatureReference(root), "op://Acme/Crawler signature/notesPlain");
-  const s = loadSignature(root, now, vault(FILE));
-  assert.equal(s.signature, undefined);
+  writeFileSync(join(root, "package.json"), PKG);
+  const s = loadSignature(root, now, vault({ text: FILE }));
   assert.equal(s.headers.signature, "sig1=:abc=:");
-  assert.deepEqual(asked, ["op://Acme/Crawler signature/notesPlain"]);
+  assert.equal(s.host, "www.acme.com.au");
+  assert.deepEqual(asked, ["Shopify crawler signature (www.acme.com.au)"]);
   assert.match(readFileSync(join(root, ".crawler-signature"), "utf8"), /^Signature-Input: /);
   // the kept copy is used without asking again
   assert.equal(loadSignature(root, now, vault({ problem: "should not be asked" })).headers.signature, "sig1=:abc=:");
   assert.equal(asked.length, 1);
 });
 
-test("a copy that ran out is replaced from 1Password; when the note ran out too, the reason says to update it", () => {
+test("a store with no note goes unsigned and is not asked about again for 6 hours", () => {
   const root = mkdtempSync(join(tmpdir(), "sig-op-"));
   writeFileSync(join(root, "package.json"), PKG);
-  writeFileSync(join(root, ".crawler-signature.1password"), "op://Acme/Crawler signature/notesPlain\n");
+  let asks = 0;
+  const none = () => (asks++, { problem: 'isn\'t an item', missing: true });
+  assert.equal(loadSignature(root, now, none), null);
+  assert.equal(loadSignature(root, now, none), null);
+  assert.equal(asks, 1);
+  // no op at all is the same: the walks carry on unsigned
+  const root2 = mkdtempSync(join(tmpdir(), "sig-op-"));
+  writeFileSync(join(root2, "package.json"), PKG);
+  assert.equal(loadSignature(root2, now, () => ({ problem: "the 1Password CLI (op) is not installed", missing: true })), null);
+});
+
+test("a copy that ran out is replaced from 1Password; when the note ran out too, the reason says to update it", () => {
+  const fresh = () => { const r = mkdtempSync(join(tmpdir(), "sig-op-")); writeFileSync(join(r, "package.json"), PKG); return r; };
   const old = FILE.replace(String(soon), String(now / 1000 - 86400));
+  let root = fresh();
   writeFileSync(join(root, ".crawler-signature"), old);
   assert.equal(loadSignature(root, now, () => ({ text: FILE })).headers.signature, "sig1=:abc=:");
+  root = fresh();
   writeFileSync(join(root, ".crawler-signature"), old);
-  assert.match(loadSignature(root, now, () => ({ text: old })).problem, /ran out on .*update that note/);
+  assert.match(loadSignature(root, now, () => ({ text: old })).problem, /ran out on .*"Shopify crawler signature \(www\.acme\.com\.au\)": update that note/);
+  root = fresh();
+  writeFileSync(join(root, ".crawler-signature"), old);
   assert.match(loadSignature(root, now, () => ({ problem: "1Password is locked" })).problem, /ran out on .*1Password is locked/);
-  assert.match(loadSignature(root, now, () => ({ text: "" })).problem, /ran out on/);
-  rmSync(join(root, ".crawler-signature"));
-  assert.match(loadSignature(root, now, () => ({ text: "" })).problem, /note at op:\/\/Acme.* is empty/);
+  root = fresh();
+  writeFileSync(join(root, ".crawler-signature"), old);
+  assert.match(loadSignature(root, now, () => ({ problem: "isn't an item", missing: true })).problem, /ran out on/);
 });

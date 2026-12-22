@@ -972,17 +972,14 @@ Each of these reached a client review once. They are here so they reach nobody e
   renewed: when it runs out the walks say so, and a person makes a new one.
 
   So the whole team has it without passing the file around, keep it in 1Password: a Secure Note in the
-  brand's vault named "Shopify crawler signature (<domain>)", whose notes are those two lines, and a
-  committed `.crawler-signature.1password` in the repo root with its reference:
-
-  ```
-  op://<vault>/Shopify crawler signature (<domain>)/notesPlain
-  ```
-
-  When `.crawler-signature` is missing or has run out, the walks read the note with the 1Password CLI
-  (`op`, with "Integrate with 1Password CLI" on in the app) and keep the copy. Whoever makes the next
-  signature pastes it over the note's two lines and changes nothing in the repo. Put the expiry date in
-  the note's title or a reminder, because nothing tells the team until a walk is blocked.
+  brand's vault called exactly `Shopify crawler signature (<domain>)` (the `--domain` in package.json's
+  deploy script, e.g. `Shopify crawler signature (www.acme.com.au)`), whose notes are those two lines.
+  When `.crawler-signature` is missing or has run out, the walks find the note by that name with the
+  1Password CLI (`op`, with "Integrate with 1Password CLI" on in the app) and keep the copy. Nothing
+  goes in the repo, so every copy of it on every computer picks it up. Whoever makes the next signature
+  pastes it over the note's two lines. A store with no note is asked about once every 6 hours at most.
+  Put the expiry date in the note, and a reminder a week before, because nothing tells the team until
+  a walk is blocked.
 - **Account, chat and Shop Pay vanish on an older Mac.** Shopify's own components build a style sheet
   in script, which Safari 16.3 and older cannot do. When `npm run use` fails only for "Safari 16.3
   and older", copy `scripts/qa/old-safari-stylesheets.liquid.txt` to
