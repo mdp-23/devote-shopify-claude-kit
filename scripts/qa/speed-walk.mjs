@@ -42,7 +42,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { landedElsewhere, previewCookie } from "./preview-session.mjs";
+import { landedElsewhere, liveCookie, previewCookie } from "./preview-session.mjs";
 import { LOGIN_ONLY_EXIT, loginOnly, loginOnlyLine } from "./login-only.mjs";
 import { speedPages } from "./page-list.mjs";
 import { command, isMain } from "../platform.mjs";
@@ -166,9 +166,11 @@ const MOBILE_FLOOR = 80;
 // A store that has not launched (deploy.mjs sets PRELAUNCH and PREVIEW_COOKIE): LIVE is the
 // client's old site, not a Shopify theme, so it is shown for comparison only. Being slower than
 // the old site does not fail; the mobile benchmark still does. The cookie (storefront password)
-// goes to the preview runs only.
+// goes to the preview runs, and to live only when live is the same store (no custom domain yet).
 const PRELAUNCH = process.env.PRELAUNCH === "1";
 const COOKIE = process.env.PREVIEW_COOKIE || "";
+// With no custom domain yet, live is the same store's published theme, not an old site: compared as live.
+const OLD_SITE = PRELAUNCH && !liveCookie(LIVE, PREVIEW, "same-store");
 const RUNS = Number(process.env.RUNS || 5); // five: on one machine a live site swung from 55 to 87 between runs
 const dir = mkdtempSync(join(tmpdir(), "speed-walk-"));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -264,12 +266,12 @@ for (const desktop of [false, true]) {
   const form = desktop ? "desktop" : "mobile ";
   const runs = { live: [], prev: [] };
   let gated = false;
-  const looksSlower = () => !PRELAUNCH && slower(summary(runs.live), summary(runs.prev));
+  const looksSlower = () => !OLD_SITE && slower(summary(runs.live), summary(runs.prev));
   const pair = async (i) => { // in turns, so a busy moment on this computer slows both
     const sides = [
       async () => {
         try {
-          runs.live.push(await lighthouse(LIVE_P, desktop, i, "", !SESSION));
+          runs.live.push(await lighthouse(LIVE_P, desktop, i, liveCookie(LIVE, PREVIEW, COOKIE), !SESSION));
         } catch (e) {
           console.log(String(e.message || e));
           // live sent to its login page: the store is open to logged-in customers only, so nothing on this page can be measured
@@ -303,24 +305,24 @@ for (const desktop of [false, true]) {
   if (runs.prev.length > RUNS) console.log(`  measured again, so these are the median of ${runs.prev.length} runs each`);
   // Before launch live is the old site: it shares few files with the preview, so KB is each side's whole page.
   const cmp = compareKb(live.files, prev.files);
-  live.kb = PRELAUNCH ? totalKb(live.files) : cmp.live;
-  prev.kb = PRELAUNCH ? totalKb(prev.files) : cmp.prev;
-  for (const [name, r] of [[PRELAUNCH ? "old site" : "live   ", live], ["preview", prev]]) {
+  live.kb = OLD_SITE ? totalKb(live.files) : cmp.live;
+  prev.kb = OLD_SITE ? totalKb(prev.files) : cmp.prev;
+  for (const [name, r] of [[OLD_SITE ? "old site" : "live   ", live], ["preview", prev]]) {
     console.log(`${form}  ${name}  ${String(r.score).padStart(5)}  ${r.lcp.toFixed(1).padStart(6)}  ${String(Math.round(r.tbt)).padStart(7)}  ${r.cls.toFixed(3)}  ${String(r.kb).padStart(5)}`);
   }
-  if (!PRELAUNCH) for (const line of kbNote(cmp)) console.log(line);
+  if (!OLD_SITE) for (const line of kbNote(cmp)) console.log(line);
   measured++;
   // Neighbouring runs drift together, so one set can be slower from start to end by luck: it has to happen twice.
   const confirmed = async () => {
     for (let i = RUNS * ROUNDS; i < RUNS * ROUNDS * 2; i++) await pair(i);
     return surelySlower(runs.live.slice(RUNS * ROUNDS), runs.prev.slice(RUNS * ROUNDS));
   };
-  if (slower(live, prev) && !PRELAUNCH && !surelySlower(runs.live, runs.prev)) {
+  if (slower(live, prev) && !OLD_SITE && !surelySlower(runs.live, runs.prev)) {
     console.log(`  the preview reads slower on ${form.trim()}, but no more than chance between the runs (${scores(runs)})`);
-  } else if (!PRELAUNCH && slower(live, prev) && !(await confirmed())) {
+  } else if (!OLD_SITE && slower(live, prev) && !(await confirmed())) {
     console.log(`  the preview read slower on ${form.trim()}, and a second set of runs did not repeat it (first: ${scores(runs, 0, RUNS * ROUNDS)}; second: ${scores(runs, RUNS * ROUNDS)})`);
   } else if (slower(live, prev)) {
-    if (PRELAUNCH) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
+    if (OLD_SITE) console.log(`  slower than the old site on ${form.trim()} (not a fail before launch: the old site is not a Shopify theme)`);
     else {
       worse = true;
       console.log(`  WORSE: the preview is slower than live on ${form.trim()} (${path}; ${scores(runs)})`);
@@ -348,7 +350,7 @@ console.log("");
 console.log(SESSION
   ? `\nBoth opened the same way: no preview bar or redirect, no early hints. Slower means by more than ${SCORE_MARGIN} points or ${LCP_MARGIN} s.`
   : "\nThe preview could not be opened on the clean address, so its redirect (about 800 ms) still counts against it. The preview bar is hidden (pb=0).");
-if (PRELAUNCH) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
+if (OLD_SITE) console.log(`The store has not launched: "old site" is ${LIVE}, the client's current site, shown for comparison only.`);
 if (missed.length) {
   if (worse || !loginOnly(missed, { checked: measured })) process.exit(1);
   console.log(loginOnlyLine("speed", missed));

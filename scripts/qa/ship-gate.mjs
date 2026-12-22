@@ -22,10 +22,11 @@
 //   4. PUSH: git push must pass "npm run qa" first. A gate, not a block: pushing
 //      is Claude's to do, it just has to be green. Bypass: SKIP_QA=1, in front of the
 //      push (SKIP_QA=1 git push), exported before it (export SKIP_QA=1 && git push) or in
-//      the environment. A push in another repo is that repo's
-//      to gate, but only when the command is nothing but plain cd and git steps (a git step's
-//      output may go through 2>&1 and | tail or | head) and the repo shares neither the
-//      project's .git folder nor any of its remotes.
+//      the environment. The qa that runs is the qa of the repo git will push, read from the
+//      command (scripts/push-target.mjs): the project's own repo, a worktree of it, or a repo
+//      sharing one of its remotes runs qa in that checkout; another repo with the kit runs its own
+//      qa; any other repo runs none. A push whose folder the gate cannot work out runs the
+//      project's qa, and the deny message says why.
 //
 //   6. CHECKS HOLD: Claude never accepts its own screenshots (npm run visual -- --approve, or
 //      copying into design/visual-baseline/) and never writes .qa-pass.json, the record that
@@ -48,12 +49,12 @@
 // Claude Code hooks only see Claude Code's own tool calls. What a developer runs
 // in their own terminal goes through .git/hooks/pre-push instead.
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, isAbsolute, join, relative, resolve, sep as pathSep } from "node:path";
+import { dirname, join } from "node:path";
 import { checkStore, storesInCommand } from "../dev-store.mjs";
-import { gitBashPath, isMain } from "../platform.mjs";
+import { isMain } from "../platform.mjs";
+import { changesFolders, locateSteps, pushesIn, pushPlan, realDir } from "../push-target.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -65,12 +66,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // A "!" in front is a git alias running a shell command (alias.x=!shopify theme publish).
 // A path in front (./node_modules/.bin/shopify, C:/.../shopify.cmd) still runs the CLI.
 const CLI = String.raw`(?:^|[;&|\x60({!/]|\s)(?:npx\s+|pnpm\s+dlx\s+|bunx\s+|yarn\s+)?shopify(?:\.(?:cmd|exe|ps1))?\s+theme\s+`;
-const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|--live\b|--allow-live\b`);
+// --live and --allow-live count anywhere (F=--live; shopify theme push $F), with anything around them
+// (--live-x, x--live), except a third dash in front: `echo ---live` printing a heading is not the flag
+// (15 Dec 2026: a curl and grep were refused as a publish).
+const PUBLISH = new RegExp(CLI + String.raw`(?:publish|delete)\b|(?<!-)--(?:allow-)?live`);
 // The short and less obvious spellings, which until 1.10.0 went through: push -l (--live),
 // -a (--allow-live) and -p or --publish (publishes the theme it pushed), dev -a, and pull -l.
 // Any single-dash flag group holding one of those letters counts, which fails toward blocking.
 const REST = String.raw`(?:[^;&|\x60\n]*\s)?`;
-const SHORT_LIVE = new RegExp(CLI + String.raw`(?:push\s${REST}(?:--publish\b|-[a-zA-Z]*[lap])|dev\s${REST}-[a-zA-Z]*a|pull\s${REST}-[a-zA-Z]*l)`);
+const SHORT_LIVE = new RegExp(CLI + String.raw`(?:push\s${REST}(?:--publish|-[a-zA-Z]*[lap])|dev\s${REST}-[a-zA-Z]*a|pull\s${REST}-[a-zA-Z]*l)`);
 // --environment reads its flags from shopify.theme.toml, where live, allow-live and publish can be set.
 const USES_ENVIRONMENT = new RegExp(CLI + String.raw`(?:push|dev|pull)\s${REST}(?:--environment\b|-[a-zA-Z]*e\b)`);
 const TOML_GOES_LIVE = /^\s*(?:live|allow-live|allow_live|publish)\s*=\s*true\b/m;
@@ -121,14 +125,30 @@ export function withoutQuotedText(command) {
 }
 
 // Quotes and heredoc bodies are dropped only when no shell is invoked: a shell runs what they hold.
-const pushText = (command) => (SHELL_INVOKED.test(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
+const pushText = (command) => (shellInvoked(command) ? command : withoutQuotedText(withoutHeredocBodies(command)));
 
 function pushSteps(command) {
   return steps(pushText(command)).map((s) => s.match(PUSH_STEP)).filter(Boolean);
 }
 
-export function isGitPush(command) {
-  return pushSteps(command).length > 0;
+// When the command cannot be parsed, git and push anywhere in what runs make it a push.
+const LOOSE_PUSH = /\bgit\b[^]*\bpush\b/i;
+
+/**
+ * How many pushes the command runs. The parser (scripts/push-target.mjs pushesIn) finds a push at any
+ * depth and behind any wrapper; the step regex is a second opinion, and the larger count wins. Until
+ * Dec 2026 only the regex decided, and a push in an if, a subshell, behind time, timeout or nohup, or
+ * spelled "git" or /usr/bin/git, was not a push at all, so rule 4 never ran for it.
+ */
+export function pushCount(command, { shell = "bash" } = {}) {
+  const regex = pushSteps(command).length;
+  const parsed = pushesIn(command, { shell });
+  if (parsed === null) return Math.max(regex, LOOSE_PUSH.test(pushText(command)) ? 1 : 0);
+  return Math.max(regex, parsed);
+}
+
+export function isGitPush(command, { shell = "bash" } = {}) {
+  return pushCount(command, { shell }) > 0;
 }
 
 const EXPORTS_SKIP_QA = /^\s*export\s+SKIP_QA=1\s*$/;
@@ -152,7 +172,7 @@ const exportsSkipQa = (parts, i) =>
  */
 export function skipsQa(command) {
   const parts = stepsAndBreaks(pushText(command));
-  const readsExports = !SHELL_INVOKED.test(command);
+  const readsExports = !shellInvoked(command);
   let exported = false;
   let onlyAlongAnd = false;
   let pushes = 0;
@@ -201,236 +221,16 @@ function stepsWithSeparators(command) {
   return out;
 }
 
-/**
- * The words of one step as the shell would pass them, or null for a word whose value is only known
- * at run time ($VAR, a glob, ~user). Returns null for the whole step on an unterminated quote.
- */
-function shellWords(text) {
-  const words = [];
-  let word = null;
-  let dynamic = false;
-  const end = () => { if (word !== null) words.push(dynamic ? null : word); word = null; dynamic = false; };
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (/\s/.test(c)) { end(); continue; }
-    const starting = word === null;
-    word ??= "";
-    if (c === "\\") { word += text[++i] ?? ""; continue; }
-    if (c === "'") {
-      const j = text.indexOf("'", i + 1);
-      if (j < 0) return null;
-      word += text.slice(i + 1, j);
-      i = j;
-      continue;
-    }
-    if (c === '"') {
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') {
-        if (text[j] === "\\" && '"\\$`'.includes(text[j + 1] ?? "")) { word += text[j + 1]; j += 2; continue; }
-        if (text[j] === "$" || text[j] === "`") dynamic = true;
-        word += text[j++];
-      }
-      if (j >= text.length) return null;
-      i = j;
-      continue;
-    }
-    if (c === "~" && starting && /^(?:\/|\s|$)/.test(text.slice(i + 1))) { word += homedir(); continue; }
-    if ("$`*?[{~".includes(c)) dynamic = true;
-    word += c;
-  }
-  end();
-  return words;
-}
-
-const lowerOnWindows = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
-
-/** An existing directory's real path, or null. A relative path needs a known starting folder. */
-function realDir(path, from) {
-  if (path === null) return null;
-  const native = gitBashPath(path);
-  if (!isAbsolute(native) && from === null) return null;
-  try {
-    const real = realpathSync.native(from === null ? native : resolve(from, native));
-    return statSync(real).isDirectory() ? real : null;
-  } catch {
-    return null;
-  }
-}
-
-// The other-repo exemption trusts one shape only: steps joined by &&, ; or newlines, each a plain
-// cd/pushd to a literal folder or a plain git command. A comment, pipe, subshell, brace, redirect,
-// expansion, assignment or any other command anywhere and the push stays gated (30 Nov 2026: a
-// review moved the push back into the project through each of those).
-const NOT_PLAIN = /[#|&(){}<>$`*?[\]!]/;
-const PLAIN_SEPARATORS = new Set(["", "&&", ";", "\n"]);
-const PLAIN_GIT = new Set(["push", "status", "log", "diff", "show", "fetch", "add", "commit"]);
-// A git step may end in 2>&1 and pipe into one tail or head with a line count (7 Dec 2026: the usual
-// `git push 2>&1 | tail -8` kept another repo's push gated by the theme's qa). Those only read what
-// git prints. Never after a cd: a cd in a pipeline runs in a subshell and moves nothing.
+// A git step's output folded into stdout (2>&1) is still text only (readsTextOnly).
 const MERGES_STDERR = /(?<!\\)\s2>&1\s*$/;
-const isOutputFilter = ([cmd, ...args]) => (cmd === "tail" || cmd === "head") &&
-  (args.length === 0 || (args.length === 1 && /^-n?\d+$/.test(args[0])) || (args.length === 2 && args[0] === "-n" && /^\d+$/.test(args[1])));
 
 /**
- * A literal folder for cd or git -C. For cd, a bare relative name may be found through CDPATH
- * instead, so only absolute, ~, ./ and ../ forms are read.
+ * Whether every push in the command runs in another repo, so this project's qa does not apply to
+ * it. Kept for callers of the old name; pushPlan (scripts/push-target.mjs) says which qa runs where.
  */
-function plainDir(word, from, viaCd) {
-  if (!word || word.startsWith("-")) return null;
-  if (viaCd && !isAbsolute(gitBashPath(word)) && !/^\.\.?(?:[\\/]|$)/.test(word)) return null;
-  return realDir(word, from);
-}
-
-/** A git step in the plain shape: { push, dir, args }, or null when it is not one. */
-function plainGit(args, dir) {
-  let at = dir;
-  let i = 0;
-  for (; args[i] === "-C" || args[i] === "--no-pager"; i++) {
-    if (args[i] === "-C" && (at = plainDir(args[++i], at, false)) === null) return null;
-  }
-  if (!PLAIN_GIT.has(args[i])) return null;
-  if (args[i] !== "push") return { push: false };
-  return at === null ? null : { push: true, dir: at, args: args.slice(i + 1) };
-}
-
-/** Every push of a command in the plain shape, with its folder and arguments; null for any other command. */
-function plainPushes(command, cwd, env) {
-  if (env.GIT_DIR || env.GIT_WORK_TREE) return null;
-  const cmd = command.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1 ");
-  let dir = cwd ? realDir(cwd, null) : null;
-  const pushes = [];
-  let afterGit = false;
-  for (const { sep, text } of stepsWithSeparators(cmd)) {
-    const plain = text.replace(MERGES_STDERR, "");
-    const redirected = plain !== text;
-    const words = NOT_PLAIN.test(withoutQuotedText(plain)) ? null : shellWords(plain);
-    if (words === null || words.includes(null)) return null;
-    if (sep === "|") {
-      if (!afterGit || redirected || !isOutputFilter(words)) return null;
-      afterGit = false;
-      continue;
-    }
-    afterGit = false;
-    if (!PLAIN_SEPARATORS.has(sep)) return null;
-    if (words.length === 0) { if (redirected) return null; continue; }
-    const [first, ...rest] = words;
-    if (first === "cd" || first === "pushd") {
-      if (redirected || rest.length !== 1 || (dir = plainDir(rest[0], dir, true)) === null) return null;
-      continue;
-    }
-    const step = first === "git" ? plainGit(rest, dir) : null;
-    if (step === null) return null;
-    if (step.push) pushes.push(step);
-    afterGit = true;
-  }
-  return pushes;
-}
-
-const within = (child, parent) => {
-  const rel = relative(parent, child);
-  return !(rel === ".." || rel.startsWith(`..${pathSep}`) || isAbsolute(rel));
-};
-
-/** The nearest folder at or above dir holding a .git entry: the repo git would use there. */
-function gitTop(dir) {
-  for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(join(d, ".git"))) return d;
-    if (dirname(d) === d) return null;
-  }
-}
-
-/**
- * The repository's common .git directory for the repo git would use in dir: the same for a main
- * checkout and every one of its worktrees. undefined when there is no repo, null when a .git file
- * cannot be read as one.
- */
-function commonGitDir(dir) {
-  const top = gitTop(dir);
-  if (top === null) return undefined;
-  const dotGit = join(top, ".git");
-  try {
-    if (statSync(dotGit).isDirectory()) return realpathSync.native(dotGit);
-    const line = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
-    if (!line) return null;
-    const gitDir = realpathSync.native(resolve(top, line[1]));
-    const common = join(gitDir, "commondir");
-    return existsSync(common) ? realpathSync.native(resolve(gitDir, readFileSync(common, "utf8").trim())) : gitDir;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * A remote as one comparable key: host/path for a URL or an scp address (case, a trailing / and
- * .git ignored), or path: plus the repo's common .git folder for a local path, so a clone made from
- * the project's folder matches the project.
- */
-function remoteKey(value, base) {
-  const v = value.trim().replace(/^"(.*)"$/, "$1");
-  const tidy = (host, path) => `${host}/${path.replace(/^\/+/, "")}`.toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
-  const url = v.match(/^([a-z][a-z0-9+.-]*):\/\/(?:[^@/]*@)?([^/:]*)(?::\d*)?(\/.*)?$/i);
-  if (url && url[1].toLowerCase() !== "file") return tidy(url[2], url[3] ?? "");
-  const scp = !/^[A-Za-z]:[\\/]/.test(v) && v.match(/^(?:[^@/:]+@)?([^/:]+):(?!\/\/)(.*)$/);
-  if (scp) return tidy(scp[1], scp[2]);
-  const local = resolve(base, gitBashPath(v.replace(/^file:\/\//i, "")));
-  const real = realDir(local, null);
-  return `path:${lowerOnWindows((real && commonGitDir(real)) || real || local)}`;
-}
-
-/**
- * A repo's remote names and the keys of every url and pushurl; null when its config cannot be read
- * whole. An include, or a [url] section (insteadOf, pushInsteadOf), means git may push somewhere
- * the urls do not say, so that config is not read at all.
- */
-function repoRemotes(common, base) {
-  let text;
-  try { text = readFileSync(join(common, "config"), "utf8"); } catch { return null; }
-  if (/^\s*\[\s*(?:include|url[\s."\]])/im.test(text)) return null;
-  const names = new Set();
-  const keys = new Set();
-  let remote = null;
-  for (const line of text.split(/\r?\n/)) {
-    const section = line.match(/^\s*\[\s*([^\]\s"]+)\s*(?:"((?:[^"\\]|\\.)*)")?\s*\]/);
-    if (section) {
-      const name = section[1].toLowerCase();
-      remote = name === "remote" ? section[2] ?? null : name.startsWith("remote.") ? section[1].slice(7) : null;
-      if (remote !== null) names.add(remote);
-      continue;
-    }
-    const kv = remote !== null && line.match(/^\s*(?:url|pushurl)\s*=\s*(.*?)(?:\s+[;#].*)?\s*$/i);
-    if (kv) keys.add(remoteKey(kv[1], base));
-  }
-  return { names, keys };
-}
-
-/** Whether a plain push lands in a repo that is not the project's, by folder, common .git folder and remote. */
-function inAnotherRepo({ dir, args }, top, rootCommon, rootKeys) {
-  const repo = gitTop(dir);
-  const common = commonGitDir(dir);
-  if (!repo || !common || within(dir, top) || within(top, dir) || within(top, repo)) return false;
-  if (relative(common, rootCommon) === "") return false;
-  const remotes = repoRemotes(common, repo);
-  if (!remotes) return false;
-  const targets = args.map((a) => a.replace(/^--repo=/, "")).filter((a) => !a.startsWith("-") && !remotes.names.has(a));
-  return ![...remotes.keys, ...targets.map((t) => remoteKey(t, dir))].some((k) => rootKeys.has(k));
-}
-
-/**
- * Whether every push in the command runs in another repo, which gates its own pushes, not this
- * project's qa (30 Nov 2026: a push of a kit branch was denied with a brand theme's guard
- * failures). Only the plain shape counts (see NOT_PLAIN), and the other repo must be outside the
- * root, not hold it, not share its common .git folder (a worktree) and share no remote with it (a
- * clone). Anything it cannot read stays gated.
- */
-export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env } = {}) {
-  const pushes = plainPushes(command, cwd, env);
-  if (!pushes || pushes.length === 0 || pushes.length !== pushSteps(command).length) return false;
-  const top = realDir(root, null);
-  const rootCommon = top && commonGitDir(top);
-  const rootRemotes = rootCommon && repoRemotes(rootCommon, top);
-  if (!rootRemotes) return false;
-  const rootKeys = new Set([...rootRemotes.keys, `path:${lowerOnWindows(rootCommon)}`]);
-  return pushes.every((p) => inAnotherRepo(p, top, rootCommon, rootKeys));
+export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env, shell } = {}) {
+  const { pushes } = pushPlan(command, { root, cwd, env, shell, expected: pushCount(command, { shell: shell === "powershell" ? "powershell" : "bash" }) });
+  return pushes.length > 0 && pushes.every((p) => p.kind === "other" || p.kind === "kit");
 }
 
 // A shell in command position. If one is present, every character of the command
@@ -438,7 +238,10 @@ export function pushesOutsideRoot(command, { root = ROOT, cwd, env = process.env
 // reading the whole string.
 // PowerShell's own (iex, a nested powershell -c, cmd /c) count only where a command starts, so the
 // words in prose do not.
-const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?:\s|$)|(?:^|[;&|({]\s*)(?:iex|invoke-expression|start-job|(?:pwsh|powershell)(?:\.exe)?\s+-|cmd(?:\.exe)?\s+\/{1,2}[ck])/;
+const SHELL_INVOKED = /(?:^|[;&|`(/]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?:\s|$)|(?:^|[;&|({]\s*)(?:iex|invoke-expression|start-job|(?:pwsh|powershell)(?:\.exe)?\s+-|cmd(?:\.exe)?\s+\/{1,2}[ck])/;
+// Read outside heredoc bodies: a body is stdin to the program that opens it, so a shell named in its prose
+// runs nothing (Dec 2026: a note quoting a push, with the word env in it, was denied as that push).
+const shellInvoked = (command) => SHELL_INVOKED.test(withoutHeredocBodies(command));
 
 /**
  * Drop heredoc bodies from a command.
@@ -449,28 +252,54 @@ const SHELL_INVOKED = /(?:^|[;&|`(]|\s)(?:sh|bash|zsh|dash|ksh|eval|xargs|env)(?
  * were a publish.
  *
  * Only used when no shell is being invoked: a shell fed a heredoc really does
- * execute that body, so those stay checked in full. Where a line opens more than
- * one heredoc only the first terminator is tracked, so the later body survives
- * into the tested string. That fails toward blocking, which is the right way to
- * be wrong.
+ * execute that body, so those stay checked in full. A << inside quotes, or the
+ * here-string <<<, opens no heredoc: until Dec 2026 `git commit -m "use <<EOF"`
+ * dropped every later line, a push included. Several heredocs on one line are
+ * read in order, as bash reads them.
  */
 export function withoutHeredocBodies(command) {
   const kept = [];
-  let terminator = null;
+  const terminators = [];
+  let quote = null;
   for (const line of command.split("\n")) {
-    if (terminator !== null) {
-      if (line.trim() === terminator) terminator = null;
+    if (terminators.length) {
+      if (line.trim() === terminators[0]) terminators.shift();
       continue;
     }
     kept.push(line);
-    const opener = line.match(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/);
-    if (opener) terminator = opener[2];
+    quote = heredocOpeners(line, quote, terminators);
   }
   return kept.join("\n");
 }
 
+/** Push each heredoc delimiter a line opens outside quotes onto terminators; returns the quote still open at its end. */
+function heredocOpeners(line, quote, terminators) {
+  // $'...' and $"..." quote differently, and << is a shift inside $((...)), ((...)) and let: on such a
+  // line no heredoc is opened, so nothing after it is dropped.
+  const opens = !/\$['"]|\(\(|(?:^|[\s;&|(])let\s/.test(line);
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
+    if (line.startsWith("<<<", i)) { i += 2; continue; }
+    if (!line.startsWith("<<", i)) continue;
+    const opener = line.slice(i).match(/^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/);
+    if (opener && opens) {
+      terminators.push(opener[2]);
+      i += opener[0].length - 1;
+    }
+  }
+  return quote;
+}
+
 export function executablePart(command) {
-  return SHELL_INVOKED.test(command) ? command : withoutHeredocBodies(command);
+  return shellInvoked(command) ? command : withoutHeredocBodies(command);
 }
 
 // PowerShell cmdlets (and their aliases) that write a file, as the bash program the rules know.
@@ -592,7 +421,7 @@ export function isPublish(command, { root = ROOT } = {}) {
  */
 export function isLivePullOnly(command, { root = ROOT } = {}) {
   const live = steps(rule1Text(command)).filter((s) => stepGoesLive(s, root));
-  return live.length > 0 && live.every((s) => THEME_PULL.test(s) && !OTHER_THEME_WRITE.test(s) && !/--allow-live\b|--publish\b/.test(s));
+  return live.length > 0 && live.every((s) => THEME_PULL.test(s) && !OTHER_THEME_WRITE.test(s) && !/--allow-live|--publish/.test(s));
 }
 
 const THEME_FOLDERS = ["sections", "snippets", "blocks", "layout", "assets", "config", "templates", "locales"];
@@ -602,12 +431,76 @@ const THEME_FOLDERS = ["sections", "snippets", "blocks", "layout", "assets", "co
  * @returns {{ files: string[], error?: string }}
  */
 export function themeFoldersDirty({ root = ROOT, status } = {}) {
+  if (!status && !existsSync(root)) return { files: [] }; // the pull creates the folder: nothing in it to lose
   try {
     const out = status ? status() : execSync(`git status --porcelain -- ${THEME_FOLDERS.join(" ")}`, { cwd: root, encoding: "utf8", stdio: "pipe" });
     return { files: out.split("\n").filter((l) => l.trim()).map((l) => l.slice(3)) };
   } catch (e) {
+    // Outside git there is no uncommitted work to compare; only a folder with no theme files is safe then.
+    if (!status && /not a git repository/i.test(`${e.stderr ?? ""}${e.message}`) && !THEME_FOLDERS.some((f) => existsSync(join(root, f)))) return { files: [] };
     return { files: [], error: String(e.message).split("\n")[0] };
   }
+}
+
+const SHOPIFY_RUNNER = { npx: 1, bunx: 1, yarn: 1, pnpm: 2 };
+const commandName = (t) => (t === null || t === undefined ? null : t.replace(/\\/g, "/").split("/").pop().replace(/\.(?:cmd|exe|ps1|bat)$/i, "").toLowerCase());
+
+/** A shopify theme pull for locateSteps: { info: its arguments } or { why }, else null. */
+function themePullStep(cmd) {
+  if (cmd.kind !== "simple") return null;
+  const assigns = cmd.words.filter((w) => /^[A-Za-z_]\w*\+?=/.test(w.raw));
+  const words = cmd.words.slice(assigns.length);
+  const first = commandName(words[0]?.text);
+  const at = first === "pnpm" ? (words[1]?.text === "dlx" ? 2 : -1) : SHOPIFY_RUNNER[first] ?? 0;
+  if (at < 0 || commandName(words[at]?.text) !== "shopify" || words[at + 1]?.text !== "theme" || words[at + 2]?.text !== "pull") return null;
+  return { info: words.slice(at + 3) };
+}
+
+/** The folder a pull writes into, from the folder it runs in and its --path: { dir }, { dir: null } for a new folder, or { reason }. */
+function pullFolder(here, args, alone) {
+  let path = null;
+  if (args.filter((w) => w.text === "--path" || w.text?.startsWith("--path=")).length > 1) return { reason: "more than one --path" };
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i].text;
+    if (t === null) return { reason: "an argument known only at run time" };
+    let raw;
+    if (t === "--path") { raw = args[++i]?.raw; path = args[i]?.text ?? null; }
+    else if (t.startsWith("--path=")) { raw = args[i].raw.slice("--path=".length); path = t.slice("--path=".length); }
+    else continue;
+    if (path === null || path === "") return { reason: "--path with no folder, or one known only at run time" };
+    if (/^["']?~/.test(raw ?? "")) return { reason: "--path under ~, which the shell and the CLI may read differently" };
+  }
+  const usesEnvironment = args.some((w) => /^(?:--environment(?:=|$)|-[a-zA-Z]*e$)/.test(w.text));
+  if (usesEnvironment && /^\s*path\s*=/m.test(readIfThere(join(here, "shopify.theme.toml")))) {
+    return { reason: "--environment, whose shopify.theme.toml sets a path" };
+  }
+  if (path === null) return { dir: here };
+  const dir = realDir(path, here);
+  if (!dir && !alone) return { reason: `--path ${path} does not exist yet, and another step in the command may make it` };
+  return { dir };
+}
+const readIfThere = (file) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
+
+/**
+ * The folders the pulls in a command write into (a live pull's command, so every pull in it), followed from the hook's folder through cd and
+ * each pull's --path (17 Dec 2026: a pull into a clean second worktree was refused for uncommitted
+ * files in the session's own folder). { dirs } with null for a folder the pull creates, or { reason }.
+ */
+export function livePullDirs(command, { cwd, root = ROOT, shell = "bash" } = {}) {
+  if (/SHOPIFY_FLAG_PATH/i.test(command) || process.env.SHOPIFY_FLAG_PATH) return { reason: "SHOPIFY_FLAG_PATH sets the folder" };
+  const changer = changesFolders(command, { shell, skip: (cmd) => Boolean(themePullStep(cmd)) });
+  if (changer) return { reason: `${changer} in the same command may create, move or link the folder it pulls into` };
+  const all = steps(rule1Text(command)).filter((s) => s.trim());
+  const expected = all.filter((s) => THEME_PULL.test(s)).length;
+  const located = locateSteps(command, { cwd: cwd ?? root, shell, expected, match: themePullStep });
+  const dirs = [];
+  for (const p of located) {
+    if (p.reason || !p.dir) return { reason: p.reason ?? "the folder it runs in is not known" };
+    const target = pullFolder(p.dir, p.info ?? [], all.length === 1);
+    if (target.reason) return { reason: target.reason };
+    dirs.push(target.dir);
+  }
+  return dirs.length ? { dirs } : { reason: "no pull could be found in the command" };
 }
 
 const THEME_DELETE = new RegExp(CLI + String.raw`delete\b`);
@@ -639,15 +532,25 @@ export function publishVerdict(command, { check = checkStore, root = ROOT } = {}
 }
 
 /**
+ * The command as rule 2 reads it: heredoc bodies dropped unless a shell runs them, and quoted text
+ * dropped when the command only reads text. Until Dec 2026 a commit message quoting a theme push was
+ * denied as one in any repo without a .shopifyignore.
+ */
+function rule2Text(command) {
+  const cmd = joinContinuations(executablePart(command));
+  return readsTextOnly(cmd) ?? cmd;
+}
+
+/**
  * Whether a command pushes editor-owned JSON directly: a theme push that names such files in
  * --only, or pushes a different folder with --path.
  * @param {string} cmd
  */
 export function pushesEditorFilesDirectly(cmd) {
-  const body = withoutHeredocBodies(cmd);
+  const body = rule2Text(cmd);
   if (!/\bshopify\s+theme\s+push\b/.test(body)) return false;
   if (/--path(=|\s)/.test(body)) return true;
-  return /--only(=|\s+)['"]?(templates\/[^\s'"]*\.json|config\/settings_data\.json|sections\/[^\s'"]*\.json)/.test(body);
+  return /--only(=|\s+)\$?['"]?(templates\/[^\s'"]*\.json|config\/settings_data\.json|sections\/[^\s'"]*\.json)/.test(body);
 }
 
 /**
@@ -662,7 +565,7 @@ export function pushesEditorFilesDirectly(cmd) {
  * back) and is allowed. A bare theme push is the accident.
  */
 export function pushesMerchantFiles(command, { root = ROOT } = {}) {
-  const cmd = executablePart(command);
+  const cmd = rule2Text(command);
   if (!THEME_PUSH.test(cmd)) return false;
 
   const only = [...cmd.matchAll(/--only[= ]+((?:[^\s;&|]+\s*)+)/g)].map((m) => m[1]).join(" ");
@@ -797,10 +700,10 @@ const APPROVE = /(?:npm\s+run\s+approve\b|scripts\/approve\.mjs|release-approval
 const GIT_READ_OR_STAGE = new RegExp(String.raw`^\s*git\s+(?:(?:-C\s+` + OPT_VALUE + String.raw`|--no-pager)\s+)*(?:add|commit|diff|show|log|status|blame)\b`);
 const RUNS_A_PROGRAM = /alias\.|pager|--exec|GIT_CONFIG|GIT_EXEC_PATH|(?:^|[\s;&|(`])git\s(?:[^;&|\n]*\s)?config(?:\s|$)/i;
 // A step that only reads and prints makes no approval either (Dec 2026: `grep -n codeHash
-// scripts/approve.mjs` was denied). sed only in its print form, -n with line numbers, because its w
+// scripts/approve.mjs` was denied; 15 Dec, `ls -la .release-approval.json` too). sed only in its print form, -n with line numbers, because its w
 // and e commands write and run; rg not with --pre, which runs a program. PowerShell's own readers too.
 // The sed form is the whole step: a second script (-e), a script file (-f) or -i after it writes or runs.
-const READER = String.raw`(?:cat|head|tail|wc|diff|grep|egrep|fgrep|type|get-content|gc|select-string|sls)(?:\s|$)|rg\s(?![^]*--pre\b)|sed\s+-n\s+(['"]?)[\d,$]+p\1(?:\s+[^\s;{}-][^\s;{}]*)*\s*$`;
+const READER = String.raw`(?:cat|head|tail|wc|diff|grep|egrep|fgrep|type|get-content|gc|select-string|sls|ls|dir|stat|test|\[|test-path|get-item|gi|get-childitem|gci)(?:\s|$)|rg\s(?![^]*--pre\b)|sed\s+-n\s+(['"]?)[\d,$]+p\1(?:\s+[^\s;{}-][^\s;{}]*)*\s*$`;
 const READ_ONLY = new RegExp(String.raw`^\s*(?:${READER})`);
 // What a reader may pipe into: other readers and filters that only print. Not sort: -o writes and
 // --compress-program runs a program.
@@ -818,9 +721,9 @@ const STDERR_ONLY = /(^|\s)2>(?:&1|\/dev\/null|\$null)(?=\s|$|[;&|])/g;
 
 export function makesApproval(command) {
   const cmd = executablePart(command).replace(STDERR_ONLY, "$1");
-  const scanned = (SHELL_INVOKED.test(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
+  const scanned = (shellInvoked(command) ? cmd : withoutQuotedText(cmd)).replace(/--no-pager\b/g, "");
   const tainted = RUNS_A_PROGRAM.test(scanned);
-  const outputRuns = SHELL_INVOKED.test(command) || RUNS_OUTPUT.test(cmd);
+  const outputRuns = shellInvoked(command) || RUNS_OUTPUT.test(cmd);
   const parts = stepsAndBreaks(cmd);
   const gitExempt = (s) => !tainted && GIT_READ_OR_STAGE.test(s) && !/>|--output\b/.test(s) && !RUNS_A_PROGRAM.test(s.replace(/--no-pager\b/g, ""));
   const readExempt = (s, i) => !outputRuns && READ_ONLY.test(s) && runsNothing(s) && pipesOnlyIntoReaders(parts, i);
@@ -886,11 +789,13 @@ function main() {
   let command = "";
   let filePath = "";
   let cwd;
+  let isPowerShell = false;
   try {
     const parsed = JSON.parse(payload);
     const input = parsed?.tool_input ?? {};
     command = input.command ?? "";
-    if (parsed?.tool_name === "PowerShell") command = fromPowerShell(command);
+    isPowerShell = parsed?.tool_name === "PowerShell";
+    if (isPowerShell) command = fromPowerShell(command);
     // A Windows path (D:\repo\.qa-pass.json) is read like a slash path by every rule below.
     filePath = String(input.file_path ?? input.notebook_path ?? "").replace(/\\/g, "/");
     cwd = typeof parsed?.cwd === "string" && parsed.cwd ? parsed.cwd : undefined;
@@ -931,18 +836,26 @@ function main() {
   // push on a development store. The live theme changes through npm run release, after a person's
   // approval (rule 5).
   if (isPublish(command) && isLivePullOnly(command)) {
-    // Reading live is allowed, but it writes live's files into the repo, so only over a clean tree.
-    const dirty = themeFoldersDirty();
-    if (dirty.error) deny(
-      `Live pull blocked: could not read git status (${dirty.error}), so it is not known whether ` +
-      "the pull would write over uncommitted work. Commit or stash, then pull again."
+    // Reading live is allowed, but it writes live's files into the folder it pulls into, so only over a clean tree.
+    const target = livePullDirs(command, { cwd, shell: isPowerShell ? "powershell" : "bash" });
+    if (target.reason) deny(
+      `Live pull blocked: could not tell which folder the pull writes into (${target.reason}), so it is not ` +
+      "known whether it would write over uncommitted work. Run it on its own, from the folder it pulls into " +
+      "(cd <folder> && shopify theme pull ... --live), or with --path <folder>."
     );
-    if (dirty.files.length) deny(
-      "Live pull blocked: the theme folders have uncommitted changes the pull would write over:\n  " +
-      dirty.files.slice(0, 15).join("\n  ") + (dirty.files.length > 15 ? `\n  and ${dirty.files.length - 15} more` : "") +
-      "\n\nStash them first (git stash), pull, then git stash pop and merge. Or commit them. " +
-      "Pushing to live, publishing and deleting stay blocked."
-    );
+    for (const dir of target.dirs.filter(Boolean)) {
+      const dirty = themeFoldersDirty({ root: dir });
+      if (dirty.error) deny(
+        `Live pull blocked: could not read git status in ${dir} (${dirty.error}), so it is not known whether ` +
+        "the pull would write over uncommitted work. Commit or stash, then pull again."
+      );
+      if (dirty.files.length) deny(
+        `Live pull blocked: the theme folders in ${dir} have uncommitted changes the pull would write over:\n  ` +
+        dirty.files.slice(0, 15).join("\n  ") + (dirty.files.length > 15 ? `\n  and ${dirty.files.length - 15} more` : "") +
+        "\n\nStash them first (git stash), pull, then git stash pop and merge. Or commit them. " +
+        "Pushing to live, publishing and deleting stay blocked."
+      );
+    }
     // clean: carry on to the rules below (a push in the same command is still checked)
   } else if (isPublish(command)) {
     // Allowed on a development store, and the rules below (merchant files, QA) still apply.
@@ -1038,16 +951,26 @@ function main() {
   }
 
   // Rule 4: pushes must be green
-  if (!isGitPush(command)) {
+  const shell = isPowerShell ? "powershell" : "bash";
+  if (!isGitPush(command, { shell })) {
     if (startsThemeDev(command)) {
       process.stdout.write(JSON.stringify({ systemMessage: THEME_DEV_NOTE }));
       process.exit(0);
     }
     allow();
   }
-  if (pushesOutsideRoot(command, { cwd })) {
+  // A gate that crashes lets the push through (Claude Code reads a failed hook as no decision), so
+  // any error working out the repo runs this project's qa instead.
+  let plan;
+  try {
+    plan = pushPlan(command, { root: ROOT, cwd, shell, expected: pushCount(command, { shell }) });
+  } catch (e) {
+    plan = { pushes: [], qa: [{ dir: ROOT, why: `could not tell which repo the push runs in: the gate failed (${String(e?.message ?? e).split("\n")[0]})` }] };
+  }
+  if (plan.qa.length === 0) {
+    const repos = [...new Set(plan.pushes.map((p) => p.repo))].join(", ");
     process.stdout.write(JSON.stringify({
-      systemMessage: "Push runs outside this project, so this project's npm run qa does not apply to it.",
+      systemMessage: `Push runs outside this project (${repos}), in a repo without the kit, so no npm run qa applies to it.`,
     }));
     process.exit(0);
   }
@@ -1062,25 +985,25 @@ function main() {
   // pass. Allow the push, say plainly that nothing was verified. Blocking here
   // instead would stop every push in a repo nobody has set the scripts up in,
   // which is how a gate gets removed.
-  if (!hasQaScript()) {
+  const unchecked = plan.qa.filter((q) => !hasQaScript({ root: q.dir }));
+  const failures = [];
+  for (const { dir, why } of plan.qa.filter((q) => !unchecked.includes(q))) {
+    try {
+      execSync("npm run qa", { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    } catch (e) {
+      const out = `${e.stdout ?? ""}${e.stderr ?? ""}`.trim().split("\n").slice(-25).join("\n");
+      failures.push(`npm run qa in ${dir} (${why}) FAILED:\n${out}`);
+    }
+  }
+
+  if (failures.length === 0 && unchecked.length) {
     process.stdout.write(JSON.stringify({
       systemMessage:
-        "No `qa` script in package.json, so NOTHING WAS CHECKED before this push. " +
+        `No \`qa\` script in package.json in ${unchecked.map((q) => q.dir).join(", ")}, so NOTHING WAS CHECKED before this push. ` +
         "Add one (see package.json.example) or say in the PR that no checks ran.",
     }));
     process.exit(0);
   }
-
-  const failures = [];
-  for (const script of ["qa"]) {
-    try {
-      execSync(`npm run ${script}`, { cwd: ROOT, encoding: "utf8", stdio: "pipe" });
-    } catch (e) {
-      const out = `${e.stdout ?? ""}${e.stderr ?? ""}`.trim().split("\n").slice(-25).join("\n");
-      failures.push(`npm run ${script} FAILED:\n${out}`);
-    }
-  }
-
   if (failures.length === 0) allow();
 
   deny(

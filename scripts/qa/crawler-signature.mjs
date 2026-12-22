@@ -11,15 +11,24 @@
 //   Signature-Input: sig1=(...);expires=...
 //   Signature: sig1=:...:
 //
+// So nobody has to pass the file around, the signature can live in 1Password instead: a Secure Note
+// whose notes are those two lines, and a committed .crawler-signature.1password holding its op://
+// reference (op://<vault>/<item>/notesPlain). The reference is not a secret, so it is committed. When
+// .crawler-signature is missing or has run out, the walks read the note with the 1Password CLI (op),
+// which asks the person to unlock 1Password once, and keep the copy in .crawler-signature for the
+// next run. Whoever makes the next signature only updates the note.
+//
 // scripts/qa/pace.mjs sends it with every request a walk makes to the domain in package.json's deploy
 // script, and to nothing else on the page (a redirect off the store may carry it on, where it opens
 // nothing). The speed walk goes without: Lighthouse can only send a header to every host on the page.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execCli, haveCli } from "../platform.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SIGNATURE_FILE = ".crawler-signature";
+export const REFERENCE_FILE = ".crawler-signature.1password";
 export const HOW = `make a crawler access signature for this store (Shopify admin, Online Store > Preferences > Crawler access) and put it in ${SIGNATURE_FILE}`;
 
 /** The headers in the file's text, or what is wrong with it. null for no text. */
@@ -40,9 +49,44 @@ export function signedHost(packageJson) {
 
 const read = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
 
+/** The op:// reference in .crawler-signature.1password, or "" for none. */
+export function signatureReference(root = ROOT) {
+  return read(join(root, REFERENCE_FILE)).split(/\r?\n/).map((l) => l.trim()).find((l) => l.startsWith("op://")) || "";
+}
+
+/** The note's text from 1Password, or { problem }. Never throws. */
+export function readFrom1Password(ref) {
+  if (!haveCli("op")) return { problem: `the 1Password CLI (op) is not installed, so the signature in ${ref} could not be read: install it (https://developer.1password.com/docs/cli/get-started) and turn on "Integrate with 1Password CLI" in the 1Password app` };
+  try {
+    return { text: String(execCli("op", ["read", ref], { encoding: "utf8", timeout: 120000, stdio: ["ignore", "pipe", "pipe"] })) };
+  } catch (e) {
+    const why = String(e.stderr || e.message || e).trim().split(/\r?\n/).pop();
+    return { problem: `1Password did not give the crawler access signature at ${ref} (${why}): unlock 1Password, and check you can open that vault` };
+  }
+}
+
+/**
+ * The file's signature while it is good; otherwise the one in 1Password, kept in the file for next time.
+ * The file's own problem stands when 1Password has nothing better.
+ */
+export function currentSignature(root = ROOT, now = Date.now(), fromVault = readFrom1Password) {
+  const file = join(root, SIGNATURE_FILE);
+  const local = parseSignature(read(file), now);
+  if (local && !local.problem) return local;
+  const ref = signatureReference(root);
+  if (!ref) return local;
+  const got = fromVault(ref);
+  if (got.problem) return local?.problem ? { problem: `${local.problem}; and ${got.problem}` } : { problem: got.problem };
+  const vault = parseSignature(got.text, now);
+  if (!vault) return local || { problem: `the 1Password note at ${ref} is empty: ${HOW.replace(` and put it in ${SIGNATURE_FILE}`, "")} and paste its two lines into that note` };
+  if (vault.problem) return { problem: `${vault.problem} (the copy in 1Password at ${ref}; update that note)` };
+  try { writeFileSync(file, got.text.trim() + "\n", { mode: 0o600 }); } catch {}
+  return vault;
+}
+
 /** { host, headers, expires }, { problem }, or null when the store has no signature. */
-export function loadSignature(root = ROOT, now = Date.now()) {
-  const s = parseSignature(read(join(root, SIGNATURE_FILE)), now);
+export function loadSignature(root = ROOT, now = Date.now(), fromVault = readFrom1Password) {
+  const s = currentSignature(root, now, fromVault);
   if (!s || s.problem) return s;
   const host = signedHost(read(join(root, "package.json")));
   return host ? { ...s, host } : { problem: `${SIGNATURE_FILE} is not used: package.json's deploy script has no --domain` };

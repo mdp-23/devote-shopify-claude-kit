@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -65,12 +66,12 @@ const answer = (u) => (gate.notFound || []).includes(pathOf(u)) ? 404 : 200;
 // A reading of an empty page: an empty list, and an empty list for any field a walk asks it for.
 const data = () => new Proxy([], { get: (t, k) => (k in t || typeof k !== "string" || k === "then" || k === "error" ? t[k] : []) });
 function newPage() {
-  let at = "about:blank";
+  let at = "about:blank", asked = "";
   const page = {
-    goto: async (u) => { at = gated(u) ? new URL("/account/login", u).toString() : u; const s = answer(u); return { status: () => s, headers: () => ({}) }; },
+    goto: async (u) => { asked = pathOf(u); at = gated(u) ? new URL("/account/login", u).toString() : u; const s = answer(u); return { status: () => s, headers: () => ({}) }; },
     url: () => at,
     title: async () => "Store",
-    evaluate: async () => data(),
+    evaluate: async () => { if ((gate.throwOn || []).includes(asked)) throw new TypeError("Cannot read properties of null (reading 'appendChild')"); return gate.page ? JSON.parse(JSON.stringify(gate.page)) : data(); },
     $: async () => null,
     cookies: async () => [],
     screenshot: async () => Buffer.from(""),
@@ -79,7 +80,7 @@ function newPage() {
   };
   return new Proxy(page, { get: (t, k) => (k in t || k === "then" ? t[k] : async () => {}) });
 }
-const browser = () => ({ newPage: async () => newPage(), close: async () => {}, userAgent: async () => "Fake", connected: true, pages: async () => [] });
+const browser = () => ({ newPage: async () => newPage(), createBrowserContext: async () => ({ newPage: async () => newPage(), close: async () => {} }), close: async () => {}, userAgent: async () => "Fake", connected: true, pages: async () => [] });
 export default { launch: async () => browser(), connect: async () => browser() };
 `;
 const FAKE_LAUNCHER = `export const Launcher = { getInstallations: () => ["fake-chrome"] };\nexport async function launch() { return { port: 1, kill: async () => {} }; }\n`;
@@ -155,6 +156,26 @@ for (const [walk, extra] of [
   });
 }
 
+test("browsers: a script error while a page goes to the login page still counts as the login gate", async (t) => {
+  const r = await setup(t).run("browsers-walk.mjs", { login: "all", throwOn: ["/products/tee"] }, [], { BROWSERS_ENGINES: "android-pixel" });
+  saysOnce(r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
+test("browsers: the same script error on a page that stayed put is still NOT CHECKED and exits 1", async (t) => {
+  const r = await setup(t).run("browsers-walk.mjs", { throwOn: ["/products/tee"] }, [], { BROWSERS_ENGINES: "android-pixel" });
+  assert.match(r.out, /NOT CHECKED \/products\/tee .*appendChild/, r.out);
+  assert.doesNotMatch(r.out, ONCE, r.out);
+  assert.equal(r.status, 1, r.out);
+});
+
+test("journeys: live and preview both sending guests to login says so once, exits 3 and looks for nothing", async (t) => {
+  const r = await setup(t).run("journeys-walk.mjs", { login: "all" });
+  saysOnce(r.out);
+  assert.doesNotMatch(r.out, /NOT FOUND/, r.out);
+  assert.equal(r.status, LOGIN_ONLY_EXIT, r.out);
+});
+
 test("a11y: a login-gated store's 404 for a hidden page still counts as login-only", async (t) => {
   const r = await setup(t).run("a11y-walk.mjs", { login: "all", notFound: ["/pages/stores"] });
   saysOnce(r.out);
@@ -209,6 +230,53 @@ test("a11y --write-baseline refuses, and writes nothing, while any page is NOT C
   const ok = await run("a11y-walk.mjs", {}, ["--write-baseline"]);
   assert.equal(ok.status, 0, ok.out);
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { home: {}, collection: {}, product: {}, page: {} });
+});
+
+// An older theme (Dec 2026) failed the SEO walk on 32 problems live had too, so no full deploy
+// could ever pass. --write-baseline reads live once; the same refusals as the a11y baseline apply.
+const SEO_PAGE = { lang: "en", title: "A page title of a sensible length here", descriptions: ["A description long enough to be used by a search engine as the snippet text."], canonicals: [], robots: [], og: { title: "t", description: "d", image: "i", type: "website", url: "u" }, hreflang: [], h1s: [], headings: [], images: [{ src: "a.jpg", alt: null, decorative: false, visible: true }], ld: [], links: [] };
+async function siteServer(t) {
+  const server = createServer((req, res) => {
+    if (req.url.startsWith("/robots.txt")) { res.end("User-agent: *\nSitemap: http://x/sitemap.xml\n"); return; }
+    if (req.url.startsWith("/sitemap.xml")) { res.end("<urlset></urlset>"); return; }
+    res.statusCode = 404; res.end();
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${server.address().port}/`;
+}
+
+test("seo --write-baseline reads live only, refuses while anything is NOT CHECKED, and then only new FAILs fail", async (t) => {
+  const { repo, run } = setup(t);
+  const live = await siteServer(t);
+  const file = join(repo, "scripts", "qa", "seo-walk-baseline.json");
+  const fromPreview = await run("seo-walk.mjs", { page: SEO_PAGE }, ["--write-baseline"], { PREVIEW_URL: `${live}?preview_theme_id=2` });
+  assert.equal(fromPreview.status, 1, fromPreview.out);
+  assert.match(fromPreview.out, /Not writing .*seo-walk-baseline\.json: give it the live site/, fromPreview.out);
+  for (const gate of [{ login: "all", page: SEO_PAGE }, { notFound: ["/pages/stores"], page: SEO_PAGE }]) {
+    const r = await run("seo-walk.mjs", gate, ["--write-baseline"], { PREVIEW_URL: live });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /Not writing .*seo-walk-baseline\.json/, r.out);
+    assert.equal(existsSync(file), false, `wrote a baseline: ${r.out}`);
+  }
+
+  const before = await run("seo-walk.mjs", { page: SEO_PAGE }, [], { PREVIEW_URL: `${live}?preview_theme_id=2` });
+  assert.equal(before.status, 1, "with no baseline, live's own problems fail: " + before.out);
+
+  const wrote = await run("seo-walk.mjs", { page: SEO_PAGE }, ["--write-baseline"], { PREVIEW_URL: live });
+  assert.equal(wrote.status, 0, wrote.out);
+  assert.match(wrote.out, /Commit it/, wrote.out);
+  assert.equal(JSON.parse(readFileSync(file, "utf8"))["/"]["h1: no H1"], 1);
+
+  const same = await run("seo-walk.mjs", { page: SEO_PAGE }, [], { PREVIEW_URL: `${live}?preview_theme_id=2` });
+  assert.equal(same.status, 0, same.out);
+  assert.match(same.out, /KNOWN \(\d+, live had them too/, same.out);
+  assert.match(same.out, /\/  h1: no H1/, same.out);
+
+  const worse = await run("seo-walk.mjs", { page: { ...SEO_PAGE, lang: "", images: [...SEO_PAGE.images, { src: "b.jpg", alt: null }] } }, [], { PREVIEW_URL: `${live}?preview_theme_id=2` });
+  assert.equal(worse.status, 1, worse.out);
+  assert.match(worse.out, /FAIL \(\d+\)\n(.*\n)*  \/  lang: <html> has no lang/, worse.out);
+  assert.match(worse.out, /2 image\(s\) with no alt attribute: a\.jpg, b\.jpg \(2, baseline 1\)/, worse.out);
 });
 
 test("visual --approve with pages NOT CHECKED does not say every picture was approved", async (t) => {
