@@ -1,0 +1,67 @@
+{%- doc -%}
+  Safari 16.3 and older (macOS Monterey and Ventura that stopped updating) cannot build a style sheet
+  in script: `new CSSStyleSheet()` throws. Shopify's own account icon, chat button and Shop Pay button
+  all start with that call, so on those Macs each is missing. This gives the browser
+  a stand-in that writes the same rules into a <style> tag.
+
+  It has to run before content_for_header, which loads those components. Every newer browser leaves
+  on the first line.
+
+  A shadow root that is still empty is left alone until it has content, because the Shop Pay button
+  only draws itself into an empty one. A component that redraws itself gets its rules put back.
+{%- enddoc -%}
+
+<script>
+(function () {
+  if ('adoptedStyleSheets' in Document.prototype) return;
+  var Native = window.CSSStyleSheet;
+  var lists = new WeakMap();
+  var styles = new WeakMap();
+  var watched = new WeakSet();
+  function Sheet() { this._text = ''; this._roots = []; }
+  Sheet.prototype = Object.create(Native.prototype);
+  Sheet.prototype.constructor = Sheet;
+  Sheet.prototype.replaceSync = function (text) {
+    this._text = String(text);
+    this._roots.forEach(draw);
+  };
+  Sheet.prototype.replace = function (text) { this.replaceSync(text); return Promise.resolve(this); };
+  Object.defineProperty(Sheet, Symbol.hasInstance, { value: function (o) { return Native.prototype.isPrototypeOf(o); } });
+  function draw(root) {
+    var holder = root === document ? document.head : root;
+    if (root !== document && !root.firstChild) return;
+    (styles.get(root) || []).forEach(function (el) { el.remove(); });
+    styles.set(root, (lists.get(root) || []).map(function (sheet) {
+      var el = document.createElement('style');
+      el.textContent = sheet._text || '';
+      holder.appendChild(el);
+      return el;
+    }));
+  }
+  function watch(root) {
+    if (root === document || watched.has(root)) return;
+    watched.add(root);
+    new MutationObserver(function () {
+      var drawn = styles.get(root) || [];
+      var lost = drawn.length !== (lists.get(root) || []).length || drawn.some(function (el) { return el.parentNode !== root; });
+      if (lost) draw(root);
+    }).observe(root, { childList: true });
+  }
+  var descriptor = {
+    configurable: true,
+    get: function () { return lists.get(this) || []; },
+    set: function (sheets) {
+      var root = this;
+      (lists.get(root) || []).forEach(function (s) { if (s._roots) s._roots = s._roots.filter(function (r) { return r !== root; }); });
+      sheets = Array.from(sheets);
+      lists.set(root, sheets);
+      sheets.forEach(function (s) { if (s._roots) s._roots.push(root); });
+      watch(root);
+      draw(root);
+    }
+  };
+  Object.defineProperty(Document.prototype, 'adoptedStyleSheets', descriptor);
+  Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', descriptor);
+  window.CSSStyleSheet = Sheet;
+})();
+</script>

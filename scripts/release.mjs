@@ -18,7 +18,8 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { APPROVAL, ROOT, approvalVerdict, deployTarget, inGitHistory, readApproval, reviewLink, unknownLiveChanges } from "./approval.mjs";
-import { execCli, sleepSync } from "./platform.mjs";
+import { execCli } from "./platform.mjs";
+import { takeLock } from "./deploy-lock.mjs";
 import { pushResult, themeList } from "./shopify-json.mjs";
 import { codeHashes, reviewStatus } from "./review-stamp.mjs";
 import { qaPassVerdict, readQaPass } from "./qa-pass.mjs";
@@ -32,14 +33,9 @@ const run = (args, opts = {}) => execCli("shopify", args, { stdio: ["ignore", "p
 
 // One release or deploy at a time (the same lock deploy uses).
 const LOCK = join(ROOT, ".deploy.lock");
-for (let waited = 0; ; waited += 2) {
-  try { mkdirSync(LOCK); break; } catch {
-    if (waited === 0) console.log("A deploy or release is running. Waiting for it to finish...");
-    if (waited > 900) { console.log(`Still locked after 15 minutes. If nothing is running, remove ${LOCK}.`); process.exit(1); }
-    sleepSync(2000);
-  }
-}
-process.on("exit", () => { try { rmSync(LOCK, { recursive: true, force: true }); } catch {} });
+const unlock = takeLock(LOCK, { waiting: "A deploy or release is running. Waiting for it to finish..." });
+if (!unlock) process.exit(1);
+process.on("exit", unlock);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 
 // 1. A person approved exactly this code, and the reviews saw it.
